@@ -9,6 +9,7 @@
 //   PORT      listen port (default 8080)
 
 import http from "node:http";
+import fs from "node:fs";
 import process from "node:process";
 
 const DB_PATH = process.env.DB_PATH || "./data/quran.sqlite";
@@ -45,6 +46,33 @@ class Statement {
   }
 }
 
+// tiny file-backed stand-in for the Workers KV binding
+const KV_PATH = process.env.KV_PATH || "./data/kv.json";
+let kvData = {};
+try {
+  kvData = JSON.parse(fs.readFileSync(KV_PATH, "utf8"));
+} catch {}
+function persist() {
+  try {
+    fs.writeFileSync(KV_PATH, JSON.stringify(kvData));
+  } catch (e) {
+    console.log("kv persist failed", String(e).slice(0, 80));
+  }
+}
+const USERS = {
+  async get(key) {
+    return Object.prototype.hasOwnProperty.call(kvData, key) ? kvData[key] : null;
+  },
+  async put(key, value) {
+    kvData[key] = value;
+    persist();
+  },
+  async delete(key) {
+    delete kvData[key];
+    persist();
+  },
+};
+
 // Workers AI is Cloudflare-only; on a normal host the chain falls through to Groq/Deepgram.
 const env = {
   BOT_TOKEN: process.env.BOT_TOKEN || "",
@@ -52,6 +80,7 @@ const env = {
   GROQ_API_KEY: process.env.GROQ_API_KEY || "",
   DEEPGRAM_API_KEY: process.env.DEEPGRAM_API_KEY || "",
   DB: { prepare: (sql) => new Statement(sql) },
+  USERS,
 };
 
 const { default: worker } = await import("../src/index.js");

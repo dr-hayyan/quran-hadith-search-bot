@@ -252,3 +252,57 @@ export async function stats(db) {
     users: await one(`SELECT count(*) AS n FROM users`),
   };
 }
+
+
+// ---------------------------------------------------------------- user state
+// Preferences live in KV (no daily write ceiling), with D1 as a fallback so an
+// existing row still works when KV is unavailable.
+const USER_DEFAULT = { iso: null, tkey: null, tmp: null, n_results: 3 };
+
+export async function getUserKV(env, uid) {
+  const key = `u:${uid}`;
+  if (env.USERS) {
+    try {
+      const raw = await env.USERS.get(key);
+      if (raw) return { uid, ...USER_DEFAULT, ...JSON.parse(raw) };
+    } catch (e) {
+      console.log("kv get failed", String(e).slice(0, 100));
+    }
+  }
+  const row = await getUser(env.DB, uid);
+  if (row) {
+    const state = { iso: row.iso, tkey: row.tkey, tmp: row.tmp, n_results: row.n_results || 3 };
+    if (env.USERS) {
+      try {
+        await env.USERS.put(key, JSON.stringify(state));
+      } catch {}
+    }
+    return { uid, ...state };
+  }
+  return { uid, ...USER_DEFAULT };
+}
+
+export async function saveUserKV(env, uid, fields) {
+  const current = await getUserKV(env, uid);
+  const next = { ...USER_DEFAULT, ...current, ...fields };
+  const state = { iso: next.iso, tkey: next.tkey, tmp: next.tmp, n_results: next.n_results };
+  let saved = false;
+  if (env.USERS) {
+    try {
+      await env.USERS.put(`u:${uid}`, JSON.stringify(state));
+      saved = true;
+    } catch (e) {
+      console.log("kv put failed", String(e).slice(0, 100));
+    }
+  }
+  // mirror into D1 when it is writable; never block on it
+  try {
+    await upsertUser(env.DB, uid);
+    await saveUser(env.DB, uid, state);
+  } catch {}
+  return saved;
+}
+
+export async function upsertUserKV(env, uid) {
+  return getUserKV(env, uid);
+}

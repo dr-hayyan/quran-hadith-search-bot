@@ -59,7 +59,7 @@ async function onMessage(env, msg) {
   const chatId = msg.chat.id;
   const uid = msg.from && msg.from.id;
   if (!uid) return;
-  let user = await db.upsertUser(env.DB, uid);
+  let user = await db.upsertUserKV(env, uid);
   const lang = langOf(user);
   const text = (msg.text || "").trim();
 
@@ -155,7 +155,7 @@ async function onCallback(env, cq) {
   const messageId = cq.message && cq.message.message_id;
   const uid = cq.from && cq.from.id;
   if (!chatId || !uid) return;
-  const user = await db.upsertUser(env.DB, uid);
+  const user = await db.upsertUserKV(env, uid);
   const lang = langOf(user);
   const data = cq.data || "";
   const [kind, arg] = splitOnce(data);
@@ -166,7 +166,7 @@ async function onCallback(env, cq) {
     return showLanguages(env, chatId, Number(arg) || 0, lang, messageId);
   }
   if (kind === "L") {
-    await db.saveUser(env.DB, uid, { iso: arg, tkey: null, tmp: null });
+    await db.saveUserKV(env, uid, { iso: arg, tkey: null, tmp: null });
     user.iso = arg;
     await tg.answerCallback(env, cq.id, langName(arg));
     return showTranslations(env, chatId, arg, arg, messageId);
@@ -176,11 +176,11 @@ async function onCallback(env, cq) {
       .bind(arg)
       .first();
     if (!row) return tg.answerCallback(env, cq.id, t(lang, "error"));
-    await db.saveUser(env.DB, uid, { tkey: row.key, iso: row.iso, tmp: null });
+    await db.saveUserKV(env, uid, { tkey: row.key, iso: row.iso, tmp: null });
     user.tkey = row.key;
     user.iso = row.iso;
     await tg.answerCallback(env, cq.id);
-    const fresh = await db.getUser(env.DB, uid);
+    const fresh = await db.getUserKV(env, uid);
     return tg.send(
       env,
       chatId,
@@ -191,7 +191,7 @@ async function onCallback(env, cq) {
     await tg.answerCallback(env, cq.id);
     const [pageStr, tok] = splitOnce(arg);
     const page = Number(pageStr) || 0;
-    const fresh = (await db.getUser(env.DB, uid)) || user;
+    const fresh = (await db.getUserKV(env, uid)) || user;
     let state = null;
     try {
       state = JSON.parse(fresh.tmp || "null");
@@ -229,7 +229,7 @@ async function runSearch(env, chatId, uid, user, query) {
       ids: res.rows.map((r) => r.id),
       t: b64url(query).slice(0, 34),
     };
-    await db.saveUser(env.DB, uid, { tmp: JSON.stringify(state) });
+    await db.saveUserKV(env, uid, { tmp: JSON.stringify(state) });
     await tg.send(
       env,
       chatId,
@@ -310,7 +310,7 @@ function truncate(s, n) {
 
 async function showPage(env, chatId, uid, user, page) {
   const lang = langOf(user);
-  const fresh = (await db.getUser(env.DB, uid)) || user;
+  const fresh = (await db.getUserKV(env, uid)) || user;
   let state = null;
   try {
     state = JSON.parse(fresh.tmp || "null");
