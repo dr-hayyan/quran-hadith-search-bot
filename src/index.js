@@ -5,6 +5,20 @@ import { t, langName } from "./i18n.js";
 import { transcribe } from "./voice.js";
 
 const PAGE_SIZE_DEFAULT = 3;
+
+function b64url(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function unb64url(text) {
+  const b64 = text.replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64 + "===".slice((b64.length + 3) % 4));
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
 const MAX_QUERY = 300;
 
 export default {
@@ -153,6 +167,7 @@ async function onCallback(env, cq) {
   }
   if (kind === "L") {
     await db.saveUser(env.DB, uid, { iso: arg, tkey: null, tmp: null });
+    user.iso = arg;
     await tg.answerCallback(env, cq.id, langName(arg));
     return showTranslations(env, chatId, arg, arg, messageId);
   }
@@ -162,6 +177,8 @@ async function onCallback(env, cq) {
       .first();
     if (!row) return tg.answerCallback(env, cq.id, t(lang, "error"));
     await db.saveUser(env.DB, uid, { tkey: row.key, iso: row.iso, tmp: null });
+    user.tkey = row.key;
+    user.iso = row.iso;
     await tg.answerCallback(env, cq.id);
     const fresh = await db.getUser(env.DB, uid);
     return tg.send(
@@ -172,6 +189,8 @@ async function onCallback(env, cq) {
   }
   if (kind === "pg") {
     await tg.answerCallback(env, cq.id);
+    const [pageStr, tok] = splitOnce(arg);
+    const page = Number(pageStr) || 0;
     const fresh = (await db.getUser(env.DB, uid)) || user;
     let state = null;
     try {
@@ -179,8 +198,15 @@ async function onCallback(env, cq) {
     } catch {
       state = null;
     }
-    if (!state || !state.ids || !state.ids.length) return;
-    return sendVersePage(env, chatId, fresh, state, Number(arg) || 0);
+    if (!state || !state.ids || !state.ids.length) {
+      if (!tok) return;
+      // the stored page state is unavailable: rebuild it from the query in the button
+      const query = unb64url(tok);
+      const res = await db.searchQuran(env.DB, query);
+      if (!res.rows || !res.rows.length) return;
+      state = { q: query, ids: res.rows.map((r) => r.id), t: tok };
+    }
+    return sendVersePage(env, chatId, fresh, state, page);
   }
   return tg.answerCallback(env, cq.id);
 }
@@ -197,7 +223,12 @@ async function runSearch(env, chatId, uid, user, query) {
   await tg.call(env, "sendChatAction", { chat_id: chatId, action: "typing" });
   const res = await db.searchQuran(env.DB, query);
   if (res.rows && res.rows.length) {
-    const state = { q: query, total: res.rows.length, ids: res.rows.map((r) => r.id) };
+    const state = {
+      q: query,
+      total: res.rows.length,
+      ids: res.rows.map((r) => r.id),
+      t: b64url(query).slice(0, 34),
+    };
     await db.saveUser(env.DB, uid, { tmp: JSON.stringify(state) });
     await tg.send(
       env,
@@ -240,6 +271,12 @@ async function sendVersePage(env, chatId, user, state, page) {
   const size = user.n_results || PAGE_SIZE_DEFAULT;
   const ids = state.ids.slice(page * size, page * size + size);
   if (!ids.length) return showPage(env, chatId, user.uid, user, page);
+  let tkey = user.tkey;
+  if (!tkey) {
+    // the user's choice could not be stored (write limits): use the first translation of the language
+    const list = await db.translationsByIso(env.DB, user.iso || "ar");
+    tkey = list.length ? list[0].key : null;
+  }
   const rows = await db.verseRows(env.DB, ids);
   const byId = new Map(rows.map((r) => [r.id, r]));
   const trCache = new Map();
@@ -256,7 +293,7 @@ async function sendVersePage(env, chatId, user, state, page) {
       })}</b>\n﴿${tg.escapeHtml(v.text)}﴾`
     );
     if (!trCache.has(v.sura)) {
-      trCache.set(v.sura, await db.translationsFor(env.DB, user.tkey, v.sura));
+      trCache.set(v.sura, await db.translationsFor(env.DB, tkey, v.sura));
     }
     const suraData = trCache.get(v.sura);
     const entry = suraData && suraData[String(v.aya)];
@@ -288,8 +325,9 @@ async function showPage(env, chatId, uid, user, page) {
   if (page !== p) return sendVersePage(env, chatId, fresh, state, p);
 
   const nav = [];
-  if (p > 0) nav.push({ text: t(lang, "prev"), callback_data: `pg:${p - 1}` });
-  if (p < pages - 1) nav.push({ text: t(lang, "next"), callback_data: `pg:${p + 1}` });
+  const tok = state.t ? `:${state.t}` : "";
+  if (p > 0) nav.push({ text: t(lang, "prev"), callback_data: `pg:${p - 1}${tok}` });
+  if (p < pages - 1) nav.push({ text: t(lang, "next"), callback_data: `pg:${p + 1}${tok}` });
   const rows = [];
   if (nav.length) rows.push(nav);
   const info = t(lang, "page", {

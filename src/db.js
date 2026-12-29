@@ -211,24 +211,36 @@ export async function getUser(db, uid) {
 
 export async function upsertUser(db, uid) {
   const now = Math.floor(Date.now() / 1000);
-  await db
-    .prepare(
-      `INSERT INTO users(uid, created, seen) VALUES(?1, ?2, ?2)
-       ON CONFLICT(uid) DO UPDATE SET seen = ?2`
-    )
-    .bind(uid, now)
-    .run();
-  return getUser(db, uid);
+  try {
+    await db
+      .prepare(
+        `INSERT INTO users(uid, created, seen) VALUES(?1, ?2, ?2)
+         ON CONFLICT(uid) DO UPDATE SET seen = ?2`
+      )
+      .bind(uid, now)
+      .run();
+  } catch (e) {
+    // a write limit or a locked row must never stop the conversation
+    console.log("upsertUser failed", String(e).slice(0, 120));
+  }
+  const row = await getUser(db, uid);
+  return row || { uid, iso: null, tkey: null, tmp: null, n_results: 3 };
 }
 
 export async function saveUser(db, uid, fields) {
   const keys = Object.keys(fields);
-  if (!keys.length) return;
+  if (!keys.length) return false;
   const sets = keys.map((k, i) => `${k} = ?${i + 2}`).join(", ");
-  await db
-    .prepare(`UPDATE users SET ${sets} WHERE uid = ?1`)
-    .bind(uid, ...keys.map((k) => fields[k]))
-    .run();
+  try {
+    await db
+      .prepare(`UPDATE users SET ${sets} WHERE uid = ?1`)
+      .bind(uid, ...keys.map((k) => fields[k]))
+      .run();
+    return true;
+  } catch (e) {
+    console.log("saveUser failed", String(e).slice(0, 120));
+    return false;
+  }
 }
 
 export async function stats(db) {
