@@ -53,6 +53,7 @@ jobs:
           echo "D1_ID=$ID" >> "$GITHUB_ENV"
 
       - name: Import the data when it changed
+        continue-on-error: true
         run: |
           set -euo pipefail
           HASH=$(sha256sum data/quran.sqlite | cut -d' ' -f1)
@@ -90,7 +91,7 @@ jobs:
       - name: Register the Telegram webhook
         run: |
           set -euo pipefail
-          if [ -z "${BOT_TOKEN:-}" ]; then echo "BOT_TOKEN is not set, skipping webhook"; exit 0; fi
+          if [ -z "${BOT_TOKEN:-}" ] || [ -z "${WEBHOOK_SECRET:-}" ]; then echo "BOT_TOKEN or WEBHOOK_SECRET not set, skipping webhook"; exit 0; fi
           HOOK="$WORKER_URL/tg/$WEBHOOK_SECRET"
           echo "webhook: $HOOK"
           curl -sS "https://api.telegram.org/bot$BOT_TOKEN/setWebhook" \
