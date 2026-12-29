@@ -1,0 +1,233 @@
+// Database access + search over the Qur'an and (once loaded) the hadith corpus.
+import { normalize, normalizeExpanded, tokenVariants, distance } from "./arabic.js";
+
+const MAX_VERSES = 300; // hard cap per search
+const MAX_TOKENS = 8;
+
+function parseIds(csv) {
+  if (!csv) return [];
+  return csv.split(",").map(Number);
+}
+
+function tokenizeForm(text, expanded) {
+  const n = expanded ? normalizeExpanded(text) : normalize(text);
+  return n ? n.split(" ").filter(Boolean).slice(0, MAX_TOKENS) : [];
+}
+
+// one round trip: every variant of every query token
+async function loadPostings(db, table, tokens) {
+  const variants = new Set();
+  for (const t of tokens) for (const v of tokenVariants(t)) variants.add(v);
+  const list = [...variants].slice(0, 400);
+  const map = new Map();
+  if (!list.length) return map;
+  const { results } = await db
+    .prepare(
+      `SELECT token, ids FROM ${table} WHERE token IN (${list.map(() => "?").join(",")})`
+    )
+    .bind(...list)
+    .all();
+  for (const r of results || []) map.set(r.token, parseIds(r.ids));
+  return map;
+}
+
+async function fuzzyIds(db, table, token) {
+  const prefix = token.slice(0, Math.max(1, Math.min(3, token.length - 1)));
+  const { results } = await db
+    .prepare(`SELECT token, ids FROM ${table} WHERE token LIKE ?1 LIMIT 400`)
+    .bind(prefix + "%")
+    .all();
+  const max = token.length >= 6 ? 2 : 1;
+  const scored = [];
+  for (const r of results || []) {
+    const d = distance(token, r.token, max);
+    if (d <= max) scored.push({ d, ids: parseIds(r.ids) });
+  }
+  scored.sort((a, b) => a.d - b.d);
+  const out = new Set();
+  for (const s of scored.slice(0, 4)) for (const id of s.ids) out.add(id);
+  return [...out];
+}
+
+async function idsForTokens(db, postingsTable, tokens) {
+  const map = await loadPostings(db, postingsTable, tokens);
+  const sets = [];
+  for (const token of tokens) {
+    const found = new Set();
+    for (const v of tokenVariants(token)) {
+      const ids = map.get(v);
+      if (ids) for (const id of ids) found.add(id);
+    }
+    if (!found.size) {
+      const alias = await db
+        .prepare(`SELECT target FROM aliases WHERE word = ?1`)
+        .bind(token)
+        .first();
+      if (alias && alias.target) {
+        const extra = await loadPostings(db, postingsTable, [alias.target]);
+        for (const v of tokenVariants(alias.target)) {
+          for (const id of extra.get(v) || []) found.add(id);
+        }
+      }
+    }
+    if (!found.size) {
+      for (const id of await fuzzyIds(db, postingsTable, token)) found.add(id);
+    }
+    sets.push(found);
+  }
+  return sets;
+}
+
+async function searchIds(db, postingsTable, tokens) {
+  if (!tokens.length) return { ids: [], total: 0 };
+  const sets = await idsForTokens(db, postingsTable, tokens);
+  let common = sets.reduce((a, b) => new Set([...a].filter((x) => b.has(x))));
+  if (!common.size && sets.length > 1) {
+    common = [...sets].sort((a, b) => a.size - b.size)[0];
+  }
+  const ids = [...common].sort((a, b) => a - b).slice(0, MAX_VERSES);
+  return { ids, total: common.size };
+}
+
+function pickRows(rows, query, normKeys) {
+  if (rows.length && normKeys.length > 1) {
+    const phrases = [normalize(query), normalizeExpanded(query)].filter(Boolean);
+    const exact = rows.filter((r) =>
+      phrases.some((p) => ` ${r[normKeys[0]]} `.includes(` ${p} `) || ` ${r[normKeys[1]]} `.includes(` ${p} `))
+    );
+    if (exact.length) return exact;
+  }
+  return rows;
+}
+
+export async function searchQuran(db, query) {
+  let tokens = tokenizeForm(query, false);
+  let res = await searchIds(db, "postings", tokens);
+  if (!res.ids.length) {
+    const exp = tokenizeForm(query, true);
+    if (exp.join(" ") !== tokens.join(" ")) {
+      tokens = exp;
+      res = await searchIds(db, "postings", exp);
+    }
+  }
+  if (!res.ids.length) return { ...res, tokens, rows: [] };
+  const { results } = await db
+    .prepare(
+      `SELECT id, sura, aya, text, norm, norm2 FROM verses WHERE id IN (${res.ids
+        .map(() => "?")
+        .join(",")}) ORDER BY id`
+    )
+    .bind(...res.ids)
+    .all();
+  let rows = results || [];
+  if (tokens.length > 1) rows = pickRows(rows, query, ["norm", "norm2"]);
+  return { ...res, tokens, rows, total: rows.length, limited: res.total > MAX_VERSES };
+}
+
+export async function searchHadith(db, query) {
+  const tokens = tokenizeForm(query, false);
+  const res = await searchIds(db, "hadith_postings", tokens);
+  if (!res.ids.length) return { ...res, tokens, rows: [] };
+  const { results } = await db
+    .prepare(
+      `SELECT id, book, number, text, grade, ref FROM hadiths WHERE id IN (${res.ids
+        .map(() => "?")
+        .join(",")}) ORDER BY id`
+    )
+    .bind(...res.ids)
+    .all();
+  return { ...res, tokens, rows: results || [] };
+}
+
+export async function verseRows(db, ids) {
+  if (!ids.length) return [];
+  const { results } = await db
+    .prepare(
+      `SELECT id, sura, aya, text FROM verses WHERE id IN (${ids
+        .map(() => "?")
+        .join(",")}) ORDER BY id`
+    )
+    .bind(...ids)
+    .all();
+  return results || [];
+}
+
+// one row per sura per translation: {aya: [text, footnotes]}
+export async function translationsFor(db, key, sura) {
+  const row = await db
+    .prepare(`SELECT json FROM tr_sura WHERE key = ?1 AND sura = ?2`)
+    .bind(key, sura)
+    .first();
+  if (!row) return null;
+  try {
+    return JSON.parse(row.json);
+  } catch {
+    return null;
+  }
+}
+
+export async function suraName(db, iso, sura) {
+  const row = await db
+    .prepare(`SELECT name FROM sura_names WHERE iso = ?1 AND sura = ?2`)
+    .bind(iso, sura)
+    .first();
+  if (row && row.name) return row.name;
+  const fallback = await db
+    .prepare(`SELECT name_en, name_ar FROM surahs WHERE sura = ?1`)
+    .bind(sura)
+    .first();
+  return (fallback && (fallback.name_en || fallback.name_ar)) || String(sura);
+}
+
+export async function translationsByIso(db, iso) {
+  const { results } = await db
+    .prepare(`SELECT key, iso, title FROM trans WHERE iso = ?1 ORDER BY title`)
+    .bind(iso)
+    .all();
+  return results || [];
+}
+
+export async function languageList(db) {
+  const { results } = await db
+    .prepare(
+      `SELECT iso, count(*) AS n FROM trans GROUP BY iso ORDER BY n DESC, iso`
+    )
+    .all();
+  return results || [];
+}
+
+export async function getUser(db, uid) {
+  return db.prepare(`SELECT * FROM users WHERE uid = ?1`).bind(uid).first();
+}
+
+export async function upsertUser(db, uid) {
+  const now = Math.floor(Date.now() / 1000);
+  await db
+    .prepare(
+      `INSERT INTO users(uid, created, seen) VALUES(?1, ?2, ?2)
+       ON CONFLICT(uid) DO UPDATE SET seen = ?2`
+    )
+    .bind(uid, now)
+    .run();
+  return getUser(db, uid);
+}
+
+export async function saveUser(db, uid, fields) {
+  const keys = Object.keys(fields);
+  if (!keys.length) return;
+  const sets = keys.map((k, i) => `${k} = ?${i + 2}`).join(", ");
+  await db
+    .prepare(`UPDATE users SET ${sets} WHERE uid = ?1`)
+    .bind(uid, ...keys.map((k) => fields[k]))
+    .run();
+}
+
+export async function stats(db) {
+  const one = async (sql) => ((await db.prepare(sql).first()) || {}).n || 0;
+  return {
+    verses: await one(`SELECT count(*) AS n FROM verses`),
+    translations: await one(`SELECT count(*) AS n FROM trans`),
+    hadiths: await one(`SELECT count(*) AS n FROM hadiths`),
+    users: await one(`SELECT count(*) AS n FROM users`),
+  };
+}

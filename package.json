@@ -1,0 +1,15 @@
+{
+  "name": "quran-hadith-search-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Telegram bot that searches the Qur'an with every published translation, and the hadith corpus.",
+  "type": "module",
+  "scripts": {
+    "data": "python3 scripts/build_data.py",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
