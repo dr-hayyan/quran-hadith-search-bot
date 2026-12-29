@@ -7,7 +7,9 @@
   "scripts": {
     "data": "python3 scripts/build_data.py",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "start": "node server/index.mjs",
+    "node": "node server/index.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

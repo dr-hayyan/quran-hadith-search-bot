@@ -43,6 +43,15 @@ Telegram ──webhook──▶ Cloudflare Worker (src/index.js)
 
 > الأسرار لا تدخل الريبو أبدًا: كلها تُقرأ من `secrets` في GitHub وتُخزَّن في Cloudflare كـ Worker secrets.
 
+## التشغيل على استضافة عادية (Node)
+
+```bash
+DB_PATH=/data/quran.sqlite PORT=8080 BOT_TOKEN=... WEBHOOK_SECRET=... \
+GROQ_API_KEY=... DEEPGRAM_API_KEY=... node server/index.mjs
+```
+
+نفس كود الـWorker بالحرف: `server/index.mjs` يغلّف `src/index.js` على `node:http` ويستبدل D1 بملف SQLite واحد (Node 22.5+). الويب هوك على `http://<host>:<port>/tg/<WEBHOOK_SECRET>`.
+
 ## التطوير المحلي
 
 ```bash
