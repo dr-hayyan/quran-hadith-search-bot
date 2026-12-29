@@ -3,7 +3,10 @@ main = "src/index.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
 
+[ai]
+binding = "AI"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "quran-hadith"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "07dc3c65-5bfa-4ade-a987-9d6312cb7e06"

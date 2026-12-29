@@ -76,7 +76,9 @@ async function onMessage(env, msg) {
 
 async function handleVoice(env, chatId, uid, user, voice) {
   const lang = langOf(user);
-  if (!env.GEMINI_API_KEY) return tg.send(env, chatId, t(lang, "voice_unavailable"));
+  if (!env.GROQ_API_KEY && !env.AI && !env.DEEPGRAM_API_KEY) {
+    return tg.send(env, chatId, t(lang, "voice_unavailable"));
+  }
   await tg.call(env, "sendChatAction", { chat_id: chatId, action: "typing" });
   const file = await tg.downloadFile(env, voice.file_id);
   if (!file) return tg.send(env, chatId, t(lang, "voice_failed"));

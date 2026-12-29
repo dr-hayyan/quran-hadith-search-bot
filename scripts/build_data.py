@@ -334,7 +334,7 @@ def main():
 
 
 SCHEMA = """
-PRAGMA journal_mode=OFF;
+
 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE trans(key TEXT PRIMARY KEY, iso TEXT, title TEXT, direction TEXT,
                    version TEXT, updated INTEGER);

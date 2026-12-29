@@ -158,9 +158,18 @@ export async function translationsFor(db, key, sura) {
     .prepare(`SELECT json FROM tr_sura WHERE key = ?1 AND sura = ?2`)
     .bind(key, sura)
     .first();
-  if (!row) return null;
+  let text = row ? row.json : null;
+  if (!text) {
+    // very long suras are stored in pieces, one row per piece
+    const { results } = await db
+      .prepare(`SELECT chunk FROM tr_parts WHERE key = ?1 AND sura = ?2 ORDER BY part`)
+      .bind(key, sura)
+      .all();
+    if (results && results.length) text = results.map((r) => r.chunk).join("");
+  }
+  if (!text) return null;
   try {
-    return JSON.parse(row.json);
+    return JSON.parse(text);
   } catch {
     return null;
   }
