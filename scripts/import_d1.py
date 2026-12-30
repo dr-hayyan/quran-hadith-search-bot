@@ -95,6 +95,21 @@ def data_hash(files):
     return h.hexdigest()
 
 
+def local_trans_count():
+    """Number of translations in the freshly built database."""
+    try:
+        import sqlite3
+        if not os.path.exists(OUT_DB):
+            return None
+        db = sqlite3.connect(OUT_DB)
+        try:
+            return db.execute("SELECT count(*) FROM trans").fetchone()[0]
+        finally:
+            db.close()
+    except Exception:
+        return None
+
+
 def meta_get(rows):
     return {r["k"]: r["v"] for r in rows or []}
 
@@ -126,6 +141,18 @@ def main():
     done = {k[6:]: v for k, v in meta.items() if k.startswith("chunk:")}
     day_key = f"writes:{today()}"
     written_today = int(meta.get(day_key) or 0)
+
+    # A build where some editions failed to download is smaller than what the
+    # database already holds. Importing it would rewrite chunks for nothing (and
+    # burn the daily write budget), so a degraded build never touches D1.
+    remote_trans = d1_rows("SELECT count(*) AS n FROM trans")
+    local_trans = local_trans_count()
+    if remote_trans and local_trans is not None:
+        have = int(remote_trans[0].get("n") or 0)
+        if have and local_trans < have:
+            print(f"::warning::the build has {local_trans} translations but the database has {have}: "
+                  f"a download failed, so nothing is imported this run")
+            return 0
 
     if meta.get("data_hash") == local_hash:
         print("data already imported, nothing to do")
