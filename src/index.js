@@ -1,7 +1,7 @@
 // Telegram webhook handler: onboarding, Qur'an search, hadith search, voice.
 import * as db from "./db.js";
 import * as tg from "./telegram.js";
-import { t, langName } from "./i18n.js";
+import { t, langName, arabicName } from "./i18n.js";
 import { transcribe } from "./voice.js";
 
 const PAGE_SIZE_DEFAULT = 3;
@@ -50,8 +50,10 @@ async function handleUpdate(env, update) {
   if (update.message) return onMessage(env, update.message);
 }
 
-function langOf(user) {
-  return (user && user.iso) || "ar";
+// The bot's own interface is Arabic for everyone; `user.iso` only picks the
+// language of the translation shown under each verse.
+function langOf() {
+  return "ar";
 }
 
 // ---------------------------------------------------------------- messages
@@ -104,6 +106,29 @@ async function handleVoice(env, chatId, uid, user, voice) {
   return runSearch(env, chatId, uid, user, said);
 }
 
+// ---------------------------------------------------------------- hadith
+async function sendHadiths(env, chatId, user, query, limit = 3) {
+  const lang = langOf(user);
+  const iso = user.iso || "ar";
+  const h = await db.searchHadith(env.DB, query);
+  if (!h.rows || !h.rows.length) return tg.send(env, chatId, t(lang, "not_found"));
+  await tg.send(env, chatId, t(lang, "hadith_title", { q: tg.escapeHtml(query) }));
+  for (const row of h.rows.slice(0, limit)) {
+    const head = [row.grade, row.attribution].filter(Boolean).join(" — ");
+    let body = `🕌 <b>${tg.escapeHtml(head || t(lang, "hadith_head"))}</b>\n${tg.escapeHtml(
+      row.text
+    )}`;
+    if (row.number) body += `\n<i>${tg.escapeHtml(row.number)}</i>`;
+    await tg.send(env, chatId, truncate(body, 4000));
+    if (iso !== "ar") {
+      const tr = await db.hadithTranslation(env.DB, iso, row.id);
+      if (tr && tr.text) {
+        await tg.send(env, chatId, `<code>${tg.escapeHtml(truncate(tr.text, 2600))}</code>`);
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------- onboarding
 async function showLanguages(env, chatId, page, lang, messageId) {
   const list = await db.languageList(env.DB);
@@ -114,7 +139,7 @@ async function showLanguages(env, chatId, page, lang, messageId) {
   const rows = [];
   for (let i = 0; i < slice.length; i += 2) {
     const row = slice.slice(i, i + 2).map((l) => ({
-      text: `${langName(l.iso)} (${l.n})`,
+      text: `${arabicName(l.iso)} (${l.n})`,
       callback_data: `L:${l.iso}`,
     }));
     rows.push(row);
@@ -139,7 +164,7 @@ async function showTranslations(env, chatId, iso, lang, messageId) {
     { text: shortTitle(tr.title), callback_data: `T:${tr.key}` },
   ]);
   rows.push([{ text: t(lang, "back"), callback_data: "Lp:0" }]);
-  const body = `${t(lang, "choose_tr")}\n\n🌐 <b>${tg.escapeHtml(langName(iso))}</b>`;
+  const body = `${t(lang, "choose_tr")}\n\n🌐 <b>${tg.escapeHtml(arabicName(iso))}</b>`;
   const extra = { reply_markup: { inline_keyboard: rows } };
   if (messageId) return tg.edit(env, chatId, messageId, body, extra);
   return tg.send(env, chatId, body, extra);
@@ -168,8 +193,8 @@ async function onCallback(env, cq) {
   if (kind === "L") {
     await db.saveUserKV(env, uid, { iso: arg, tkey: null, tmp: null });
     user.iso = arg;
-    await tg.answerCallback(env, cq.id, langName(arg));
-    return showTranslations(env, chatId, arg, arg, messageId);
+    await tg.answerCallback(env, cq.id, arabicName(arg));
+    return showTranslations(env, chatId, arg, lang, messageId);
   }
   if (kind === "T") {
     const row = await env.DB.prepare(`SELECT key, iso, title FROM trans WHERE key = ?1`)
@@ -184,8 +209,23 @@ async function onCallback(env, cq) {
     return tg.send(
       env,
       chatId,
-      t(langOf(fresh), "saved", { lang: langName(row.iso), tr: tg.escapeHtml(row.title) })
+      t(langOf(fresh), "saved", { lang: arabicName(row.iso), tr: tg.escapeHtml(row.title) })
     );
+  }
+  if (kind === "h") {
+    await tg.answerCallback(env, cq.id);
+    const [, tok] = splitOnce(arg);
+    const fresh = (await db.getUserKV(env, uid)) || user;
+    let state = null;
+    try {
+      state = JSON.parse(fresh.tmp || "null");
+    } catch {
+      state = null;
+    }
+    const query = tok ? unb64url(tok) : state && state.q;
+    if (!query) return;
+    await tg.call(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+    return sendHadiths(env, chatId, fresh, query);
   }
   if (kind === "pg") {
     await tg.answerCallback(env, cq.id);
@@ -244,28 +284,43 @@ async function runSearch(env, chatId, uid, user, query) {
   const s = await db.stats(env.DB);
   if (s.hadiths > 0) {
     const h = await db.searchHadith(env.DB, query);
-    if (h.rows && h.rows.length) {
-      await tg.send(env, chatId, t(lang, "hadith_title", { q: tg.escapeHtml(query) }));
-      const iso = user.iso || "ar";
-      for (const row of h.rows.slice(0, 3)) {
-        const head = [row.grade, row.attribution].filter(Boolean).join(" — ");
-        let body = `🕌 <b>${tg.escapeHtml(head)}</b>\n${tg.escapeHtml(row.text)}`;
-        if (row.number) body += `\n<i>${tg.escapeHtml(row.number)}</i>`;
-        await tg.send(env, chatId, body);
-        if (iso !== "ar") {
-          const tr = await db.hadithTranslation(env.DB, iso, row.id);
-          if (tr && tr.text) await tg.send(env, chatId, `<code>${tg.escapeHtml(tr.text)}</code>`);
-        }
-      }
-      return;
-    }
+    if (h.rows && h.rows.length) return sendHadiths(env, chatId, user, query);
   }
+  const tok = b64url(query).slice(0, 34);
   await tg.send(
     env,
     chatId,
     `${t(lang, "no_results", { q: tg.escapeHtml(query) })}\n\n${t(lang, "no_results_hint")}` +
-      (s.hadiths === 0 ? `\n\n<i>${t(lang, "hadith_empty")}</i>` : "")
+      (s.hadiths === 0 ? `\n\n<i>${t(lang, "hadith_empty")}</i>` : ""),
+    {
+      reply_markup: {
+        inline_keyboard: [[{ text: t(lang, "search_hadiths"), callback_data: `h:0:${tok}` }]],
+      },
+    }
   );
+}
+
+function quranLink(iso, sura, aya) {
+  const code = iso || "ar";
+  return `https://quran.com/${encodeURIComponent(code)}/${sura}/${aya}`;
+}
+
+// One message per verse: Arabic text, the translation, then the source block.
+function verseMessage(lang, { suraName, sura, aya, arabic, trText, trTitle, iso }) {
+  const parts = [];
+  parts.push(`<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraName, aya }))}</b>`);
+  parts.push(`﴿${tg.escapeHtml(arabic)}﴾`);
+  if (trText) {
+    parts.push("----");
+    parts.push(`<code>${tg.escapeHtml(truncate(trText, 2600))}</code>`);
+    parts.push("-----");
+  }
+  parts.push(`<b>${t(lang, "source")}</b>`);
+  parts.push(t(lang, "quran_desc"));
+  parts.push(t(lang, "sura_line", { sura: suraName, n: sura, aya }));
+  if (trTitle) parts.push(t(lang, "tr_line", { title: trTitle }));
+  parts.push(`${t(lang, "link_line")}\n${quranLink(iso, sura, aya)}`);
+  return truncate(parts.join("\n"), 4000);
 }
 
 async function sendVersePage(env, chatId, user, state, page) {
@@ -273,11 +328,19 @@ async function sendVersePage(env, chatId, user, state, page) {
   const size = user.n_results || PAGE_SIZE_DEFAULT;
   const ids = state.ids.slice(page * size, page * size + size);
   if (!ids.length) return showPage(env, chatId, user.uid, user, page);
+  const iso = user.iso || "ar";
   let tkey = user.tkey;
+  let trTitle = null;
   if (!tkey) {
-    // the user's choice could not be stored (write limits): use the first translation of the language
-    const list = await db.translationsByIso(env.DB, user.iso || "ar");
-    tkey = list.length ? list[0].key : null;
+    // the choice could not be stored (write limits): use the first translation of the language
+    const list = await db.translationsByIso(env.DB, iso);
+    if (list.length) {
+      tkey = list[0].key;
+      trTitle = list[0].title;
+    }
+  } else {
+    const row = await env.DB.prepare(`SELECT title FROM trans WHERE key = ?1`).bind(tkey).first();
+    trTitle = row && row.title;
   }
   const rows = await db.verseRows(env.DB, ids);
   const byId = new Map(rows.map((r) => [r.id, r]));
@@ -285,23 +348,18 @@ async function sendVersePage(env, chatId, user, state, page) {
   for (const id of ids) {
     const v = byId.get(id);
     if (!v) continue;
-    const name = await db.suraName(env.DB, user.iso, v.sura);
-    await tg.send(
-      env,
-      chatId,
-      `🕌 <b>${t(lang, "verse_of", {
-        sura: tg.escapeHtml(name),
-        aya: v.aya,
-      })}</b>\n﴿${tg.escapeHtml(v.text)}﴾`
-    );
+    const suraName = (await db.suraName(env.DB, "ar", v.sura)) || `سورة ${v.sura}`;
     if (!trCache.has(v.sura)) {
       trCache.set(v.sura, await db.translationsFor(env.DB, tkey, v.sura));
     }
     const suraData = trCache.get(v.sura);
     const entry = suraData && suraData[String(v.aya)];
-    if (entry && entry[0]) {
-      await tg.send(env, chatId, truncate(tg.escapeHtml(entry[0]), 3500));
-    }
+    const trText = entry && entry[0] ? entry[0] : null;
+    await tg.send(
+      env,
+      chatId,
+      verseMessage(lang, { suraName, sura: v.sura, aya: v.aya, arabic: v.text, trText, trTitle, iso })
+    );
   }
   return showPage(env, chatId, user.uid, user, page);
 }
@@ -332,6 +390,9 @@ async function showPage(env, chatId, uid, user, page) {
   if (p < pages - 1) nav.push({ text: t(lang, "next"), callback_data: `pg:${p + 1}${tok}` });
   const rows = [];
   if (nav.length) rows.push(nav);
+  if (state.q && state.t) {
+    rows.push([{ text: t(lang, "search_hadiths"), callback_data: `h:0:${state.t}` }]);
+  }
   const info = t(lang, "page", {
     a: p * size + 1,
     b: Math.min(total, (p + 1) * size),

@@ -38,12 +38,22 @@ async function viaGroq(env, bytes, mime) {
 
 async function viaWorkersAi(env, bytes) {
   if (!env.AI) return "";
-  const audio = [...new Uint8Array(bytes)];
+  const arr = [...new Uint8Array(bytes)];
+  const b64 = toBase64(bytes);
+  // Telegram voice notes arrive as OGG/Opus and the models are picky about the
+  // container, so the same audio is retried as a byte array and as base64,
+  // on both Whisper models, before giving up.
+  const attempts = [];
   for (const model of ["@cf/openai/whisper-large-v3-turbo", "@cf/openai/whisper"]) {
+    attempts.push([model, { audio: arr }]);
+    attempts.push([model, { audio: b64 }]);
+  }
+  for (const [model, input] of attempts) {
     try {
-      const out = await env.AI.run(model, { audio });
+      const out = await env.AI.run(model, input);
       const text = (out && (out.text || out.transcription)) || "";
       if (text.trim()) return text.trim();
+      console.log("workers-ai empty", model, typeof input.audio);
     } catch (e) {
       console.log("workers-ai failed", model, String(e).slice(0, 160));
     }

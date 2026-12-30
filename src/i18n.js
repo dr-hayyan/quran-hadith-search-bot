@@ -44,6 +44,15 @@ const EN = {
   choose_tr_btn: "📖 Translation",
   cancel: "Cancel",
   back: "⬅️ Back",
+  not_found: "Nothing found. Try a different word.",
+  search_hadiths: "🔎 Search the hadiths",
+  verse_head: "Surah {sura}, verse {aya}.",
+  source: "Source:",
+  quran_desc: "The Noble Qur'an, the word of Allah revealed to the Prophet Muhammad.",
+  sura_line: "Surah {sura} ({n}), verse {aya}.",
+  tr_line: "Translation: {title}",
+  link_line: "Direct link to the verse:",
+  hadith_head: "Hadith",
 };
 
 const OVERRIDES = {
@@ -77,6 +86,15 @@ const OVERRIDES = {
     choose_tr_btn: "📖 الترجمة",
     cancel: "إلغاء",
     back: "⬅️ رجوع",
+    not_found: "لم أجد، جرّب تغيير الكلمة.",
+    search_hadiths: "🔎 ابحث في الأحاديث",
+    verse_head: "سورة {sura}، الآية {aya}.",
+    source: "المصدر:",
+    quran_desc: "القرآن الكريم، كلام الله المنزل على النبي محمد ﷺ.",
+    sura_line: "سورة {sura} ({n})، الآية {aya}.",
+    tr_line: "الترجمة: {title}",
+    link_line: "رابط الآية:",
+    hadith_head: "الحديث",
   },
   es: {
     welcome: "As-salamu alaykum 🌙\n\nEste bot busca en el Corán y en los hadices.\n\nEnvía una palabra, una frase o una nota de voz y verás todas las aleyas que la contienen: la aleya en árabe y debajo tu traducción.",
@@ -265,4 +283,31 @@ export function t(lang, key, vars = {}) {
 
 export function langName(iso) {
   return LANGS[iso] || String(iso || "").toUpperCase();
+}
+
+// Arabic display names for the languages the sources publish.
+export const AR_NAMES = {
+  ar: "العربية", en: "الإنجليزية", es: "الإسبانية", fr: "الفرنسية", de: "الألمانية",
+  pt: "البرتغالية", it: "الإيطالية", ru: "الروسية", tr: "التركية", id: "الإندونيسية",
+  ur: "الأردية", bn: "البنغالية", hi: "الهندية", zh: "الصينية", ja: "اليابانية",
+  ko: "الكورية", fa: "الفارسية", sw: "السواحيلية", ta: "التاميلية", te: "التيلوغوية",
+  ml: "المالايالامية", kn: "الكانادية", gu: "الغوجاراتية", pa: "البنجابية", as: "الأسامية",
+  si: "السنهالية", ne: "النيبالية", mr: "الماراثية", ps: "البشتوية", ku: "الكردية",
+  kmr: "الكورمانجية", ug: "الأويغورية", az: "الأذربيجانية", kk: "الكازاخية", ky: "القيرغيزية",
+  uz: "الأوزبكية", tg: "الطاجيكية", sq: "الألبانية", bs: "البوسنية", hr: "الكرواتية",
+  sr: "الصربية", mk: "المقدونية", ro: "الرومانية", hu: "الهنغارية", cs: "التشيكية",
+  bg: "البلغارية", el: "اليونانية", he: "العبرية", ka: "الجورجية", lt: "الليتوانية",
+  sv: "السويدية", da: "الدنماركية", nl: "الهولندية", ca: "الكتالونية", am: "الأمهرية",
+  om: "الأورومية", so: "الصومالية", ha: "الهوسا", yo: "اليوروبا", ak: "الأكانية",
+  ff: "الفولانية", wo: "الولوفية", bm: "البمبارا", ln: "اللينغالا", rw: "الكينيارواندية",
+  rn: "الكيروندية", zu: "الزولو", mg: "الملغاشية", ny: "الشيشيوا", sn: "الشونا",
+  lg: "اللوغندية", luy: "اللُّويا", mos: "المورية", dag: "الداغبانية", mdh: "الماغوينداناوية",
+  ceb: "السيبوانية", tl: "التاغالوغية", ilp: "الإيلوكو", nqo: "النكو", aa: "العفرية",
+  km: "الخميرية", my: "البورمية", th: "التايلاندية", vi: "الفيتنامية", ms: "الملايوية",
+  prs: "الدارية", sd: "السندية", be: "البيلاروسية", uk: "الأوكرانية", kbd: "الشركسية",
+  or: "الأورية", ckb: "السورانية", jv: "الجاوية", fil: "الفلبينية",
+};
+
+export function arabicName(iso) {
+  return AR_NAMES[iso] || LANGS[iso] || String(iso || "").toUpperCase();
 }
