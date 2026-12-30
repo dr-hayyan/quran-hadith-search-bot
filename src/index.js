@@ -22,7 +22,6 @@ function unb64url(text) {
   return new TextDecoder().decode(bytes);
 }
 const MAX_QUERY = 300;
-let DEBUG = false;
 
 export default {
   async fetch(request, env, ctx) {
@@ -41,28 +40,6 @@ export default {
       } catch {
         return new Response("bad request", { status: 400 });
       }
-      if (request.headers.get("x-debug") === "1") {
-        // temporary diagnostic: run the update here and report what happened
-        const realFetch = globalThis.fetch;
-        const sent = [];
-        globalThis.fetch = async (u, init) => {
-          if (String(u).includes("api.telegram.org")) {
-            sent.push({ m: String(u).split("/").pop(), body: String((init && init.body) || "").slice(0, 600) });
-            return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }), { status: 200 });
-          }
-          return realFetch(u, init);
-        };
-        DEBUG = true;
-        let error = null;
-        try {
-          await handleUpdate(env, update);
-        } catch (e) {
-          error = String((e && e.stack) || e).slice(0, 1500);
-        }
-        DEBUG = false;
-        globalThis.fetch = realFetch;
-        return new Response(JSON.stringify({ error, count: sent.length, sent }, null, 1), { headers: { "content-type": "application/json" } });
-      }
       ctx.waitUntil(handleUpdate(env, update).catch((e) => console.log("handler", e && e.stack)));
       return new Response("ok");
     }
@@ -77,7 +54,6 @@ async function handleUpdate(env, update) {
   } catch (e) {
     // never leave the user with silence: say something in Arabic and log why
     console.log("handler failed", String(e && e.stack || e).slice(0, 400));
-    if (DEBUG) throw e;
     const chatId = (update.message && update.message.chat && update.message.chat.id) ||
       (update.callback_query && update.callback_query.message && update.callback_query.message.chat.id);
     if (chatId) {
