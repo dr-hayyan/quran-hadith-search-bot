@@ -374,11 +374,8 @@ export async function saveUserKV(env, uid, fields) {
       console.log("kv put failed", String(e).slice(0, 100));
     }
   }
-  // mirror into D1 when it is writable; never block on it
-  try {
-    await upsertUser(env.DB, uid);
-    await saveUser(env.DB, uid, state);
-  } catch {}
+  // D1 is read-only for this bot: every user action used to write two rows
+  // here and that is what burns the 100k/day D1 write budget. KV is the store.
   return saved;
 }
 
