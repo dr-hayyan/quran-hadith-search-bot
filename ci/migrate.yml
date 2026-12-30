@@ -1,0 +1,42 @@
+name: migrate translations
+
+# Moves tr_sura / tr_parts / hadith_tr out of quran-hadith into
+# quran-translations, resumably and inside the daily D1 write budget. Run it
+# once a day until the verification step shows the two databases agree.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: migrate
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      D1_DAILY_ROW_BUDGET: ${{ vars.D1_DAILY_ROW_BUDGET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Where the migration stands
+        continue-on-error: true
+        run: python3 scripts/migrate_translations.py --status
+
+      - name: Migrate what fits in today's budget
+        continue-on-error: true
+        run: python3 scripts/migrate_translations.py
+
+      - name: Compare the two databases
+        continue-on-error: true
+        run: python3 scripts/migrate_translations.py --verify
