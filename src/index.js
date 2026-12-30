@@ -90,7 +90,13 @@ async function onMessage(env, msg) {
   const lang = langOf(user);
   const text = (msg.text || "").trim();
 
-  if (text === "🏠 القائمة الرئيسية" || text === "🌐 تغيير اللغة") {
+  if (text === "🏠 القائمة الرئيسية") {
+    // the bottom button is a switch: a press hides the keyboard, the inline
+    // «القائمة الرئيسية» under a verse brings it back
+    await tg.send(env, chatId, t(lang, "keyboard_hidden"), { reply_markup: { remove_keyboard: true } });
+    return showLanguages(env, chatId, 0, lang);
+  }
+  if (text === "🌐 تغيير اللغة") {
     return showLanguages(env, chatId, 0, lang);
   }
   if (text === "📖 تغيير الترجمة") {
@@ -162,7 +168,17 @@ async function sendHadiths(env, chatId, user, query, limit = 3) {
       // the source field lists every reference edition; the first line is the
       // hadith's own book reference, the rest is a long bibliography.
       const first = String(row.number).split("\n")[0].slice(0, 240);
-      await tg.send(env, chatId, `<i>${tg.escapeHtml(first)}</i>`);
+      const copies = hadithCopyTexts(row.text, first);
+      await tg.send(env, chatId, `<i>${tg.escapeHtml(first)}</i>`, {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              copyButton(t(lang, "copy_hadith_only"), copies.only, `cp:h:${row.id}:o`),
+              copyButton(t(lang, "copy_hadith_source"), copies.source, `cp:h:${row.id}:s`),
+            ],
+          ],
+        },
+      });
     }
     if (iso !== "ar") {
       const tr = await db.hadithTranslation(env.DB, iso, row.id);
@@ -271,6 +287,103 @@ async function onCallback(env, cq) {
     await tg.call(env, "sendChatAction", { chat_id: chatId, action: "typing" });
     return sendHadiths(env, chatId, fresh, query);
   }
+  if (kind === "menu") {
+    await tg.answerCallback(env, cq.id);
+    await sendMenuKeyboard(env, chatId);
+    return showLanguages(env, chatId, 0, lang);
+  }
+  if (kind === "cp") {
+    await tg.answerCallback(env, cq.id);
+    const [what, idStr, mode] = arg.split(":");
+    const id = Number(idStr);
+    let texts = null;
+    if (what === "v") {
+      const rows = await db.verseRows(env.DB, [id]);
+      const v = rows[0];
+      if (v) {
+        const suraAr = (await db.suraName(env.DB, "ar", v.sura)) || `سورة ${v.sura}`;
+        texts = verseCopyTexts(v.text, suraAr, v.aya);
+      }
+    } else {
+      const row = await db.hadithById(env.DB, id);
+      if (row) {
+        const ref = String(row.number || "").split("\n")[0].slice(0, 240);
+        texts = hadithCopyTexts(row.text, ref);
+      }
+    }
+    if (!texts) return;
+    const payload = mode === "s" ? texts.source : texts.only;
+    await tg.send(env, chatId, `<i>${t(lang, "long_copy_hint")}</i>`);
+    return tg.send(env, chatId, `<pre>${tg.escapeHtml(truncate(payload, 3800))}</pre>`);
+  }
+  if (kind === "vt") {
+    await tg.answerCallback(env, cq.id);
+    const fresh = (await db.getUserKV(env, uid)) || user;
+    const list = await db.translationsByIso(env.DB, fresh.iso || "ar");
+    if (!list.length) return tg.send(env, chatId, t(lang, "error"));
+    const rows = list
+      .slice(0, 40)
+      .map((tr) => [{ text: shortTitle(tr.title), callback_data: `vts:${arg}:${tr.key}` }]);
+    return tg.send(env, chatId, t(lang, "choose_tr_verse"), {
+      reply_markup: { inline_keyboard: rows },
+    });
+  }
+  if (kind === "vts") {
+    await tg.answerCallback(env, cq.id);
+    const [idStr, key] = splitOnce(arg);
+    const rows = await db.verseRows(env.DB, [Number(idStr)]);
+    const v = rows[0];
+    if (!v) return;
+    const info = await env.DB.prepare(`SELECT iso, title FROM trans WHERE key = ?1`).bind(key).first();
+    if (!info) return;
+    const iso = info.iso || "ar";
+    const suraAr = (await db.suraName(env.DB, "ar", v.sura)) || `سورة ${v.sura}`;
+    const suraSrc = iso === "ar" ? suraAr : (await db.suraName(env.DB, iso, v.sura)) || suraAr;
+    const data = await db.translationsFor(env.DB, key, v.sura);
+    const entry = data && data[String(v.aya)];
+    const trText = entry && entry[0] ? entry[0] : null;
+    const built = verseMessage(lang, {
+      id: v.id,
+      suraAr,
+      suraSrc,
+      sura: v.sura,
+      aya: v.aya,
+      arabic: v.text,
+      trText,
+      trTitle: iso === "ar" ? info.title : transName(key, info.title),
+      iso,
+    });
+    return tg.send(env, chatId, built.text, { reply_markup: built.keyboard });
+  }
+  if (kind === "pt") {
+    await tg.answerCallback(env, cq.id);
+    const [pageStr] = splitOnce(arg);
+    const fresh = (await db.getUserKV(env, uid)) || user;
+    const list = await db.translationsByIso(env.DB, fresh.iso || "ar");
+    if (!list.length) return tg.send(env, chatId, t(lang, "error"));
+    const rows = list
+      .slice(0, 40)
+      .map((tr) => [{ text: shortTitle(tr.title), callback_data: `pts:${pageStr}:${tr.key}` }]);
+    return tg.send(env, chatId, t(lang, "choose_tr_page"), {
+      reply_markup: { inline_keyboard: rows },
+    });
+  }
+  if (kind === "pts") {
+    await tg.answerCallback(env, cq.id);
+    const [pageStr, key] = splitOnce(arg);
+    const info = await env.DB.prepare(`SELECT iso, title FROM trans WHERE key = ?1`).bind(key).first();
+    if (!info) return;
+    await db.saveUserKV(env, uid, { tkey: key, iso: info.iso });
+    const fresh = (await db.getUserKV(env, uid)) || user;
+    let state = null;
+    try {
+      state = JSON.parse(fresh.tmp || "null");
+    } catch {
+      state = null;
+    }
+    if (!state || !state.ids || !state.ids.length) return;
+    return sendVersePage(env, chatId, fresh, state, Number(pageStr) || 0);
+  }
   if (kind === "pg") {
     await tg.answerCallback(env, cq.id);
     const [pageStr, tok] = splitOnce(arg);
@@ -360,11 +473,31 @@ function fill(tpl, vars) {
   return out;
 }
 
-function copyPayload(arabic, suraAr, aya) {
-  return `﴿${arabic}﴾\n----\n${suraAr}، الآية ${aya}.`;
+const COPY_LIMIT = 256; // Telegram copies at most 256 characters from a button
+
+function verseCopyTexts(arabic, suraAr, aya) {
+  return {
+    only: arabic,
+    source: `﴿${arabic}﴾\n----\n${suraAr}، الآية ${aya}.`,
+  };
 }
 
-function verseMessage(lang, { suraAr, suraSrc, sura, aya, arabic, trText, trTitle, iso }) {
+function hadithCopyTexts(text, ref) {
+  const clean = String(text || "").trim();
+  return {
+    only: clean,
+    source: ref ? `${clean}\n----\n${ref}` : clean,
+  };
+}
+
+// A copy button copies directly when Telegram allows the length; for longer
+// text it becomes a normal button that sends the text as one block to copy.
+function copyButton(label, text, callback) {
+  if (text.length <= COPY_LIMIT) return { text: label, copy_text: { text } };
+  return { text: label, callback_data: callback };
+}
+
+function verseMessage(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, trTitle, iso }) {
   const src = sourceBlock(iso);
   const lines = [];
   lines.push(`<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya }))}</b>`);
@@ -387,14 +520,16 @@ function verseMessage(lang, { suraAr, suraSrc, sura, aya, arabic, trText, trTitl
   lines.push(tg.escapeHtml(src.link));
   lines.push(quranLink(iso, sura, aya));
   const text = truncate(lines.join("\n"), 4000);
-  // Telegram copies at most 256 characters, so the button only appears when the
-  // whole verse, the rule and the Arabic reference fit; a shortened copy would
-  // be worse than none.
-  const payload = copyPayload(arabic, suraAr, aya);
-  const keyboard =
-    payload.length <= 256
-      ? { inline_keyboard: [[{ text: t(lang, "copy_verse"), copy_text: { text: payload } }]] }
-      : undefined;
+  const copies = verseCopyTexts(arabic, suraAr, aya);
+  const keyboard = {
+    inline_keyboard: [
+      [
+        copyButton(t(lang, "copy_verse_only"), copies.only, `cp:v:${id}:o`),
+        copyButton(t(lang, "copy_verse_source"), copies.source, `cp:v:${id}:s`),
+      ],
+      [{ text: t(lang, "change_translation"), callback_data: `vt:${id}` }],
+    ],
+  };
   return { text, keyboard };
 }
 
@@ -437,6 +572,7 @@ async function sendVersePage(env, chatId, user, state, page) {
     const entry = suraData && suraData[String(v.aya)];
     const trText = entry && entry[0] ? entry[0] : null;
     const built = verseMessage(lang, {
+      id: v.id,
       suraAr: names.ar,
       suraSrc: names.local,
       sura: v.sura,
@@ -491,6 +627,10 @@ async function showPage(env, chatId, uid, user, page) {
   if (p > 0) nav.push({ text: t(lang, "prev"), callback_data: `pg:${p - 1}${tok}` });
   if (p < pages - 1) nav.push({ text: t(lang, "next"), callback_data: `pg:${p + 1}${tok}` });
   if (nav.length) rows.push(nav);
+  rows.push([
+    { text: t(lang, "menu_home"), callback_data: "menu" },
+    { text: t(lang, "change_translation"), callback_data: `pt:${p}${tok}` },
+  ]);
   if (state.t) rows.push([{ text: t(lang, "search_hadiths"), callback_data: `h:0:${state.t}` }]);
   const a = p * size + 1;
   const b = Math.min(total, (p + 1) * size);

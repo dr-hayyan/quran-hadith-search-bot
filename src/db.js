@@ -127,7 +127,9 @@ export async function searchQuran(db, query) {
     // the word index did not match (a stale index, or a word the tokenizer
     // split differently): scan the normalised verse text before giving up
     const n = normalize(query);
-    if (n) {
+    // only a single word: a phrase that misses the index is usually a hadith,
+    // and a loose verse scan would hide the hadith search behind it
+    if (n && !n.includes(" ")) {
       const { results } = await db
         .prepare(
           `SELECT id, sura, aya, text FROM verses
@@ -238,6 +240,13 @@ export async function searchHadithTranslations(db, lang, query) {
     .bind(lang, `%${q}%`)
     .all();
   return results || [];
+}
+
+export async function hadithById(db, id) {
+  return db
+    .prepare(`SELECT id, number, text, grade, attribution, ref FROM hadiths WHERE id = ?1`)
+    .bind(id)
+    .first();
 }
 
 export async function hadithTranslation(db, lang, hid) {
