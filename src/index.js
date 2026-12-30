@@ -180,35 +180,27 @@ async function sendHadiths(env, chatId, user, query, limit = 3) {
   await tg.send(env, chatId, t(lang, "hadith_title", { q: tg.escapeHtml(query) }));
   for (const row of h.rows.slice(0, limit)) {
     const head = [row.grade, row.attribution].filter(Boolean).join(" — ");
-    const label = `🕌 <b>${tg.escapeHtml(head || t(lang, "hadith_head"))}</b>\n`;
-    // a few hadiths run past Telegram's 4096-character limit, so the text is
-    // sent in consecutive messages instead of being cut off
-    const pieces = splitText(row.text, 3200);
-    for (let i = 0; i < pieces.length; i++) {
-      const prefix = i === 0 ? label : "… ";
-      await tg.send(env, chatId, prefix + tg.escapeHtml(pieces[i]));
-    }
-    if (row.number) {
-      // the source field lists every reference edition; the first line is the
-      // hadith's own book reference, the rest is a long bibliography.
-      const first = String(row.number).split("\n")[0].slice(0, 240);
-      const copies = hadithCopyTexts(row.text, first);
-      await tg.send(env, chatId, `<i>${tg.escapeHtml(first)}</i>`, {
-        reply_markup: {
-          inline_keyboard: [
-            [
-              copyButton(t(lang, "copy_hadith_only"), copies.only, `cp:h:${row.id}:o`),
-              copyButton(t(lang, "copy_hadith_source"), copies.source, `cp:h:${row.id}:s`),
-            ],
-          ],
-        },
-      });
-    }
-    if (iso !== "ar") {
-      const tr = await db.hadithTranslation(env.DB, iso, row.id);
-      if (tr && tr.text) {
-        await tg.send(env, chatId, `<pre>${tg.escapeHtml(truncate(tr.text, 2600))}</pre>`);
-      }
+    const tr = iso !== "ar" ? await db.hadithTranslation(env.DB, iso, row.id) : null;
+    const arabic = String(row.text || "").trim();
+    const ref = String(row.number || "").trim();
+    // one code block per hadith: the Arabic, the translation and the source
+    const block = [arabic];
+    if (tr && tr.text) block.push("", "----", "", truncate(tr.text, 2600));
+    if (ref) block.push("", "___", "", "-----", ref);
+    const chunks = splitText(block.join("\n"), 3200);
+    const copies = { only: arabic, source: hadithSourceText(row, tr) };
+    const keyboard = {
+      inline_keyboard: [
+        [
+          copyButton(t(lang, "copy_hadith_only"), copies.only, `cp:h:${row.id}:o`),
+          copyButton(t(lang, "copy_hadith_source"), copies.source, `cp:h:${row.id}:s`),
+        ],
+      ],
+    };
+    for (let i = 0; i < chunks.length; i++) {
+      const label = i === 0 ? `🕌 <b>${tg.escapeHtml(head || t(lang, "hadith_head"))}</b>\n` : "";
+      const last = i === chunks.length - 1;
+      await tg.send(env, chatId, `${label}<pre>${tg.escapeHtml(chunks[i])}</pre>`, last ? { reply_markup: keyboard } : undefined);
     }
   }
 }
@@ -319,24 +311,9 @@ async function onCallback(env, cq) {
   if (kind === "cp") {
     await tg.answerCallback(env, cq.id);
     const [what, idStr, mode] = arg.split(":");
-    const id = Number(idStr);
-    let texts = null;
-    if (what === "v") {
-      const rows = await db.verseRows(env.DB, [id]);
-      const v = rows[0];
-      if (v) {
-        const suraAr = (await db.suraName(env.DB, "ar", v.sura)) || `سورة ${v.sura}`;
-        texts = verseCopyTexts(v.text, suraAr, v.aya);
-      }
-    } else {
-      const row = await db.hadithById(env.DB, id);
-      if (row) {
-        const ref = String(row.number || "").split("\n")[0].slice(0, 240);
-        texts = hadithCopyTexts(row.text, ref);
-      }
-    }
-    if (!texts) return;
-    const payload = mode === "s" ? texts.source : texts.only;
+    const fresh = (await db.getUserKV(env, uid)) || user;
+    const payload = await copyPayload(env, fresh, what, Number(idStr), mode);
+    if (!payload) return;
     await tg.send(env, chatId, `<i>${t(lang, "long_copy_hint")}</i>`);
     return tg.send(env, chatId, `<pre>${tg.escapeHtml(truncate(payload, 3800))}</pre>`);
   }
@@ -499,19 +476,69 @@ function fill(tpl, vars) {
 
 const COPY_LIMIT = 256; // Telegram copies at most 256 characters from a button
 
-function verseCopyTexts(arabic, suraAr, aya) {
-  return {
-    only: arabic,
-    source: `﴿${arabic}﴾\n----\n${suraAr}، الآية ${aya}.`,
-  };
+// «نسخ مع المصدر» copies the translation and the full source, never the
+// Arabic text: the Arabic is what the reader already has in front of him.
+function verseSourceText({ trText, suraSrc, sura, aya, trTitle, iso }) {
+  const src = sourceBlock(iso);
+  const out = [];
+  if (trText) out.push(truncate(trText, 2400), "----");
+  out.push(fill(src.sura, { sura: suraSrc, n: sura, aya }), "", "-----");
+  out.push(src.src, src.desc);
+  if (trTitle) out.push(fill(src.tr, { title: trTitle }));
+  out.push(src.link, quranLink(iso, sura, aya));
+  return out.join("\n");
 }
 
-function hadithCopyTexts(text, ref) {
-  const clean = String(text || "").trim();
-  return {
-    only: clean,
-    source: ref ? `${clean}\n----\n${ref}` : clean,
-  };
+function hadithSourceText(row, tr) {
+  const out = [];
+  if (tr && tr.text) out.push(truncate(tr.text, 2600), "----");
+  if (tr && (tr.grade || tr.attribution)) {
+    out.push([tr.grade, tr.attribution].filter(Boolean).join(" — "), "");
+  }
+  if (row.number) out.push(String(row.number).trim());
+  return out.join("\n");
+}
+
+async function currentTranslation(env, user, iso) {
+  let tkey = user.tkey;
+  let trTitle = null;
+  if (!tkey) {
+    const list = await db.translationsByIso(env.DB, iso);
+    if (list.length) {
+      tkey = list[0].key;
+      trTitle = list[0].title;
+    }
+  } else {
+    const row = await env.DB.prepare(`SELECT title FROM trans WHERE key = ?1`).bind(tkey).first();
+    trTitle = row && row.title;
+  }
+  return { tkey, trTitle };
+}
+
+// rebuild the copy text for a button pressed later: the translation may have
+// changed since the message was sent
+async function copyPayload(env, user, kind, id, mode) {
+  const iso = user.iso || "ar";
+  if (kind === "v") {
+    const v = (await db.verseRows(env.DB, [id]))[0];
+    if (!v) return null;
+    if (mode === "o") return v.text;
+    const suraAr = (await db.suraName(env.DB, "ar", v.sura)) || `سورة ${v.sura}`;
+    const suraSrc = iso === "ar" ? suraAr : (await db.suraName(env.DB, iso, v.sura)) || suraAr;
+    const { tkey, trTitle } = await currentTranslation(env, user, iso);
+    let trText = null;
+    if (tkey) {
+      const map = await db.translationsFor(env.DB, tkey, v.sura);
+      const entry = map && map[String(v.aya)];
+      trText = entry && entry[0] ? entry[0] : null;
+    }
+    return verseSourceText({ trText, suraSrc, sura: v.sura, aya: v.aya, trTitle, iso });
+  }
+  const row = await db.hadithById(env.DB, id);
+  if (!row) return null;
+  if (mode === "o") return String(row.text || "").trim();
+  const tr = iso !== "ar" ? await db.hadithTranslation(env.DB, iso, id) : null;
+  return hadithSourceText(row, tr);
 }
 
 // A copy button copies directly when Telegram allows the length; for longer
@@ -523,28 +550,20 @@ function copyButton(label, text, callback) {
 
 function verseMessage(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, trTitle, iso }) {
   const src = sourceBlock(iso);
-  const lines = [];
-  lines.push(`<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya }))}</b>`);
-  lines.push("");
-  lines.push(`﴿${tg.escapeHtml(arabic)}﴾`);
-  if (trText) {
-    lines.push("");
-    lines.push("----");
-    lines.push("");
-    lines.push(`<pre>${tg.escapeHtml(truncate(trText, 2400))}</pre>`);
-    lines.push("");
-    lines.push("___");
-    lines.push(tg.escapeHtml(fill(src.sura, { sura: suraSrc, n: sura, aya })));
-    lines.push("");
-    lines.push("-----");
-  }
-  lines.push(tg.escapeHtml(src.src));
-  lines.push(tg.escapeHtml(src.desc));
-  if (trTitle) lines.push(tg.escapeHtml(fill(src.tr, { title: trTitle })));
-  lines.push(tg.escapeHtml(src.link));
-  lines.push(quranLink(iso, sura, aya));
-  const text = truncate(lines.join("\n"), 4000);
-  const copies = verseCopyTexts(arabic, suraAr, aya);
+  const head = `<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya }))}</b>`;
+  // one code block holds the verse, the translation and the source, so
+  // Telegram's own copy button on the block copies all three together
+  const block = [`﴿${arabic}﴾`];
+  if (trText) block.push("", "----", "", truncate(trText, 2400));
+  block.push("", "___", "", fill(src.sura, { sura: suraSrc, n: sura, aya }), "", "-----");
+  block.push(src.src, src.desc);
+  if (trTitle) block.push(fill(src.tr, { title: trTitle }));
+  block.push(src.link, quranLink(iso, sura, aya));
+  const text = `${head}\n\n<pre>${tg.escapeHtml(truncate(block.join("\n"), 3300))}</pre>`;
+  const copies = {
+    only: arabic,
+    source: verseSourceText({ trText, suraSrc, sura, aya, trTitle, iso }),
+  };
   const keyboard = {
     inline_keyboard: [
       [

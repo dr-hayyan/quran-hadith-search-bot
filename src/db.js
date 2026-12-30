@@ -143,15 +143,19 @@ export async function searchQuran(db, query) {
     }
     return { ...res, tokens, rows: [] };
   }
-  const { results } = await db
-    .prepare(
-      `SELECT id, sura, aya, text, norm, norm2 FROM verses WHERE id IN (${res.ids
-        .map(() => "?")
-        .join(",")}) ORDER BY id`
-    )
-    .bind(...res.ids)
-    .all();
-  let rows = results || [];
+  let rows = [];
+  for (const part of slice(res.ids)) {
+    const { results } = await db
+      .prepare(
+        `SELECT id, sura, aya, text, norm, norm2 FROM verses WHERE id IN (${part
+          .map(() => "?")
+          .join(",")}) ORDER BY id`
+      )
+      .bind(...part)
+      .all();
+    for (const r of results || []) rows.push(r);
+  }
+  rows.sort((a, b) => a.id - b.id);
   if (tokens.length > 1) rows = pickRows(rows, query, ["norm", "norm2"]);
   return { ...res, tokens, rows, total: rows.length, limited: res.total > MAX_VERSES };
 }
