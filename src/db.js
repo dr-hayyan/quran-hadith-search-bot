@@ -125,18 +125,42 @@ export async function searchQuran(db, query) {
 }
 
 export async function searchHadith(db, query) {
-  const tokens = tokenizeForm(query, false);
-  const res = await searchIds(db, "hadith_postings", tokens);
-  if (!res.ids.length) return { ...res, tokens, rows: [] };
+  const n = normalize(query);
+  if (!n) return { rows: [] };
+  const tokens = n.split(" ").filter(Boolean).slice(0, 8);
+  const conds = tokens.map(() => "(norm LIKE ? OR norm2 LIKE ?)").join(" AND ");
+  const binds = [];
+  for (const tk of tokens) binds.push(`%${tk}%`, `%${tk}%`);
   const { results } = await db
     .prepare(
-      `SELECT id, book, number, text, grade, ref FROM hadiths WHERE id IN (${res.ids
-        .map(() => "?")
-        .join(",")}) ORDER BY id`
+      `SELECT id, number, text, grade, attribution, ref FROM hadiths
+       WHERE ${conds} ORDER BY id LIMIT 40`
     )
-    .bind(...res.ids)
+    .bind(...binds)
     .all();
-  return { ...res, tokens, rows: results || [] };
+  return { rows: results || [], tokens };
+}
+
+// search the hadith corpus in the user's own language
+export async function searchHadithTranslations(db, lang, query) {
+  const q = normalize(query).toLowerCase();
+  if (!q) return [];
+  const { results } = await db
+    .prepare(
+      `SELECT hid, text, grade, attribution FROM hadith_tr
+       WHERE lang = ?1 AND lower(text) LIKE ?2 LIMIT 40`
+    )
+    .bind(lang, `%${q}%`)
+    .all();
+  return results || [];
+}
+
+export async function hadithTranslation(db, lang, hid) {
+  const row = await db
+    .prepare(`SELECT text, grade, attribution FROM hadith_tr WHERE lang = ?1 AND hid = ?2`)
+    .bind(lang, hid)
+    .first();
+  return row || null;
 }
 
 export async function verseRows(db, ids) {

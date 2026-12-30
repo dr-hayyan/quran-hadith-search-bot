@@ -246,14 +246,16 @@ async function runSearch(env, chatId, uid, user, query) {
     const h = await db.searchHadith(env.DB, query);
     if (h.rows && h.rows.length) {
       await tg.send(env, chatId, t(lang, "hadith_title", { q: tg.escapeHtml(query) }));
-      for (const row of h.rows.slice(0, 5)) {
-        await tg.send(
-          env,
-          chatId,
-          `<b>${tg.escapeHtml(row.book || "")} ${tg.escapeHtml(row.number || "")}</b>\n${tg.escapeHtml(
-            row.text
-          )}${row.grade ? `\n<i>${tg.escapeHtml(row.grade)}</i>` : ""}`
-        );
+      const iso = user.iso || "ar";
+      for (const row of h.rows.slice(0, 3)) {
+        const head = [row.grade, row.attribution].filter(Boolean).join(" — ");
+        let body = `🕌 <b>${tg.escapeHtml(head)}</b>\n${tg.escapeHtml(row.text)}`;
+        if (row.number) body += `\n<i>${tg.escapeHtml(row.number)}</i>`;
+        await tg.send(env, chatId, body);
+        if (iso !== "ar") {
+          const tr = await db.hadithTranslation(env.DB, iso, row.id);
+          if (tr && tr.text) await tg.send(env, chatId, `<code>${tg.escapeHtml(tr.text)}</code>`);
+        }
       }
       return;
     }
