@@ -54,23 +54,13 @@ jobs:
 
       - name: Import the data when it changed
         continue-on-error: true
-        run: |
-          set -euo pipefail
-          HASH=$(sha256sum data/quran.sqlite | cut -d' ' -f1)
-          CUR=$(npx wrangler d1 execute quran-hadith --remote --json \
-                 --command "SELECT v FROM meta WHERE k='data_hash'" \
-                | jq -r '.[0].results[0].v // empty' 2>/dev/null || true)
-          if [ "$CUR" = "$HASH" ]; then
-            echo "data already imported ($HASH)"
-            exit 0
-          fi
-          echo "importing $HASH"
-          for f in $(ls data/sql/*.sql | sort); do
-            echo "· $f"
-            npx wrangler d1 execute quran-hadith --remote --yes --file="$f"
-          done
-          npx wrangler d1 execute quran-hadith --remote --yes \
-            --command "INSERT OR REPLACE INTO meta(k,v) VALUES('data_hash','$HASH')"
+        env:
+          D1_DAILY_ROW_BUDGET: ${{ vars.D1_DAILY_ROW_BUDGET }}
+        run: python3 scripts/import_d1.py
+
+      - name: Import status
+        continue-on-error: true
+        run: python3 scripts/import_d1.py --status
 
       - name: Set the bot secrets
         run: |
