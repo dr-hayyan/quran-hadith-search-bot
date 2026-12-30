@@ -115,16 +115,20 @@ async function sendHadiths(env, chatId, user, query, limit = 3) {
   await tg.send(env, chatId, t(lang, "hadith_title", { q: tg.escapeHtml(query) }));
   for (const row of h.rows.slice(0, limit)) {
     const head = [row.grade, row.attribution].filter(Boolean).join(" — ");
-    let body = `🕌 <b>${tg.escapeHtml(head || t(lang, "hadith_head"))}</b>\n${tg.escapeHtml(
-      row.text
-    )}`;
+    const label = `🕌 <b>${tg.escapeHtml(head || t(lang, "hadith_head"))}</b>\n`;
+    // a few hadiths run past Telegram's 4096-character limit, so the text is
+    // sent in consecutive messages instead of being cut off
+    const pieces = splitText(row.text, 3200);
+    for (let i = 0; i < pieces.length; i++) {
+      const prefix = i === 0 ? label : "… ";
+      await tg.send(env, chatId, prefix + tg.escapeHtml(pieces[i]));
+    }
     if (row.number) {
       // the source field lists every reference edition; the first line is the
       // hadith's own book reference, the rest is a long bibliography.
       const first = String(row.number).split("\n")[0].slice(0, 240);
-      body += `\n<i>${tg.escapeHtml(first)}</i>`;
+      await tg.send(env, chatId, `<i>${tg.escapeHtml(first)}</i>`);
     }
-    await tg.send(env, chatId, truncate(body, 4000));
     if (iso !== "ar") {
       const tr = await db.hadithTranslation(env.DB, iso, row.id);
       if (tr && tr.text) {
@@ -367,6 +371,20 @@ async function sendVersePage(env, chatId, user, state, page) {
     );
   }
   return showPage(env, chatId, user.uid, user, page);
+}
+
+function splitText(text, size) {
+  const out = [];
+  let rest = String(text || "").trim();
+  while (rest.length > size) {
+    const window = rest.slice(0, size);
+    const cut = window.lastIndexOf(" ");
+    const at = cut > size * 0.6 ? cut : size;
+    out.push(rest.slice(0, at).trim());
+    rest = rest.slice(at).trim();
+  }
+  if (rest) out.push(rest);
+  return out.length ? out : [""];
 }
 
 function truncate(s, n) {

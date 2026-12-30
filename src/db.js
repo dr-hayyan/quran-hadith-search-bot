@@ -128,20 +128,75 @@ export async function searchHadith(db, query) {
   const n = normalize(query);
   if (!n) return { rows: [] };
   const tokens = n.split(" ").filter(Boolean).slice(0, 8);
-  const conds = tokens.map(() => "(norm LIKE ? OR norm2 LIKE ?)").join(" AND ");
-  const binds = [];
-  for (const tk of tokens) binds.push(`%${tk}%`, `%${tk}%`);
-  const { results } = await db
+  const strict = (tk) => {
+    const conds = tk.map(() => "(norm LIKE ? OR norm2 LIKE ?)").join(" AND ");
+    const binds = [];
+    for (const x of tk) binds.push(`%${x}%`, `%${x}%`);
+    return db
+      .prepare(
+        `SELECT id, number, text, grade, attribution, ref FROM hadiths
+         WHERE ${conds} ORDER BY id LIMIT 40`
+      )
+      .bind(...binds)
+      .all();
+  };
+
+  const exact = await strict(tokens);
+  if (exact.results && exact.results.length) {
+    return { rows: exact.results, tokens, match: "exact" };
+  }
+
+  // a long sentence often fails as a whole: retry without the longest words
+  if (tokens.length > 1) {
+    const byLength = tokens.slice().sort((a, b) => b.length - a.length);
+    for (const drop of byLength) {
+      const sub = tokens.filter((x) => x !== drop);
+      if (!sub.length) continue;
+      const r = await strict(sub);
+      if (r.results && r.results.length) {
+        return { rows: r.results, tokens: sub, match: "partial" };
+      }
+    }
+  }
+
+  // spelling tolerance: match on the first four letters of every word, so
+  // «بالنيت» still finds «بالنيات»
+  const binds = tokens.map((w) => (w.length > 4 ? w.slice(0, 4) : w));
+  const parts = tokens
+    .map((_, i) => `(instr(norm, ?${i + 1}) > 0 OR instr(norm2, ?${i + 1}) > 0)`)
+    .join(" AND ");
+  const fuzzy = await db
     .prepare(
-      `SELECT id, number, text, grade, attribution, ref FROM hadiths
-       WHERE ${conds} ORDER BY id LIMIT 40`
+      `SELECT id, number, text, grade, attribution, ref, norm, norm2 FROM hadiths
+       WHERE ${parts} LIMIT 300`
     )
     .bind(...binds)
     .all();
-  return { rows: results || [], tokens };
+  const rows = fuzzy.results || [];
+  // rank the candidates by how close each query word is to a word in the text
+  const scored = rows.map((row) => {
+    const words = `${row.norm} ${row.norm2}`.split(" ").filter(Boolean);
+    let score = 0;
+    for (const tk of tokens) {
+      let best = 99;
+      for (const w of words) {
+        if (Math.abs(w.length - tk.length) > 3) continue;
+        const d = distance(tk, w, 3);
+        if (d < best) best = d;
+        if (best === 0) break;
+      }
+      score += best;
+    }
+    return { row, score };
+  });
+  scored.sort((a, b) => a.score - b.score);
+  return {
+    rows: scored.slice(0, 40).map((x) => x.row),
+    tokens,
+    match: "fuzzy",
+  };
 }
 
-// search the hadith corpus in the user's own language
 export async function searchHadithTranslations(db, lang, query) {
   const q = normalize(query).toLowerCase();
   if (!q) return [];
