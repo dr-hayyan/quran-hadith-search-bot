@@ -50,7 +50,10 @@ async function fuzzyIds(db, table, token) {
     .prepare(`SELECT token, ids FROM ${table} WHERE token LIKE ?1 LIMIT 400`)
     .bind(prefix + "%")
     .all();
-  const max = token.length >= 6 ? 2 : 1;
+  // spelling tolerance is for a typo, not for another word: one edit for short
+  // words and two only from seven letters up. «النيات» used to reach «الناس»
+  // (two edits) and return 216 verses that never mention it.
+  const max = token.length >= 7 ? 2 : 1;
   const scored = [];
   for (const r of results || []) {
     const d = distance(token, r.token, max);
@@ -95,11 +98,15 @@ async function searchIds(db, postingsTable, tokens) {
   if (!tokens.length) return { ids: [], total: 0 };
   const sets = await idsForTokens(db, postingsTable, tokens);
   let common = sets.reduce((a, b) => new Set([...a].filter((x) => b.has(x))));
+  let partial = false;
   if (!common.size && sets.length > 1) {
+    // no verse holds every word: fall back to the rarest one, but remember the
+    // match is loose so the caller can also offer the hadiths
     common = [...sets].sort((a, b) => a.size - b.size)[0];
+    partial = true;
   }
   const ids = [...common].sort((a, b) => a - b).slice(0, MAX_VERSES);
-  return { ids, total: common.size };
+  return { ids, total: common.size, partial };
 }
 
 function pickRows(rows, query, normKeys) {

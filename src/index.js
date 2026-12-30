@@ -412,7 +412,16 @@ async function runSearch(env, chatId, uid, user, query) {
         q: tg.escapeHtml(query),
       })
     );
-    return sendVersePage(env, chatId, user, state, 0);
+    await sendVersePage(env, chatId, user, state, 0);
+    // the words were not all in one verse: the phrase may well be a hadith
+    if (res.partial) {
+      const s2 = await db.stats(env.DB);
+      if (s2.hadiths > 0) {
+        const h = await db.searchHadith(env.DB, query);
+        if (h.rows && h.rows.length) return sendHadiths(env, chatId, user, query);
+      }
+    }
+    return;
   }
 
   const s = await db.stats(env.DB);

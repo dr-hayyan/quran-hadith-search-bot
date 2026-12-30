@@ -17,6 +17,10 @@ function finish(s) {
   return s
     .replace(TASHKEEL, "")
     .replace(ALEF, "\u0627")
+    // the data builder drops a standalone hamza (ء) and so must the query:
+    // «النساء» is indexed as «النسا», and keeping the hamza here made every
+    // such word miss the index and fall through to fuzzy matching
+    .replace(/\u0621/g, "")
     .replace(/\u0649/g, "\u064A")
     .replace(/\u0626/g, "\u064A")
     .replace(/\u0624/g, "\u0648")
