@@ -48,8 +48,31 @@ export default {
 };
 
 async function handleUpdate(env, update) {
-  if (update.callback_query) return onCallback(env, update.callback_query);
-  if (update.message) return onMessage(env, update.message);
+  try {
+    if (update.callback_query) return await onCallback(env, update.callback_query);
+    if (update.message) return await onMessage(env, update.message);
+  } catch (e) {
+    // never leave the user with silence: say something in Arabic and log why
+    console.log("handler failed", String(e && e.stack || e).slice(0, 400));
+    const chatId = (update.message && update.message.chat && update.message.chat.id) ||
+      (update.callback_query && update.callback_query.message && update.callback_query.message.chat.id);
+    if (chatId) {
+      try {
+        await tg.send(env, chatId, t("ar", "error"));
+      } catch {}
+    }
+  }
+}
+
+// A permanent bottom keyboard, so the user can always get back to the menu.
+const MENU_KEYBOARD = {
+  keyboard: [[{ text: "🏠 القائمة الرئيسية" }], [{ text: "🌐 تغيير اللغة" }, { text: "📖 تغيير الترجمة" }]],
+  resize_keyboard: true,
+  is_persistent: true,
+};
+
+async function sendMenuKeyboard(env, chatId) {
+  return tg.send(env, chatId, t("ar", "menu_hint"), { reply_markup: MENU_KEYBOARD });
 }
 
 // The bot's own interface is Arabic for everyone; `user.iso` only picks the
@@ -67,9 +90,19 @@ async function onMessage(env, msg) {
   const lang = langOf(user);
   const text = (msg.text || "").trim();
 
+  if (text === "🏠 القائمة الرئيسية" || text === "🌐 تغيير اللغة") {
+    return showLanguages(env, chatId, 0, lang);
+  }
+  if (text === "📖 تغيير الترجمة") {
+    return showTranslations(env, chatId, user.iso || "ar", lang);
+  }
+
   if (text.startsWith("/")) {
     const cmd = text.split(/[\s@]/)[0].toLowerCase();
-    if (cmd === "/start") return showLanguages(env, chatId, 0, lang);
+    if (cmd === "/start") {
+      await sendMenuKeyboard(env, chatId);
+      return showLanguages(env, chatId, 0, lang);
+    }
     if (cmd === "/language" || cmd === "/lang") return showLanguages(env, chatId, 0, lang);
     if (cmd === "/translation") return showTranslations(env, chatId, user.iso || "ar", lang);
     if (cmd === "/stats") {
@@ -301,13 +334,11 @@ async function runSearch(env, chatId, uid, user, query) {
   await tg.send(
     env,
     chatId,
-    `${t(lang, "no_results", { q: tg.escapeHtml(query) })}\n\n${tg.escapeHtml(sourceBlock(user.iso || "ar").none)}` +
+    `${t(lang, "no_results", { q: tg.escapeHtml(query) })}\n\n${t(lang, "no_results_hint")}` +
       (s.hadiths === 0 ? `\n\n<i>${t(lang, "hadith_empty")}</i>` : ""),
     {
       reply_markup: {
-        inline_keyboard: [
-          [{ text: sourceBlock(user.iso || "ar").hadith, callback_data: `h:0:${tok}` }],
-        ],
+        inline_keyboard: [[{ text: t(lang, "search_hadiths"), callback_data: `h:0:${tok}` }]],
       },
     }
   );
@@ -318,13 +349,19 @@ function quranLink(iso, sura, aya) {
   return `https://quran.com/${encodeURIComponent(code)}/${sura}/${aya}`;
 }
 
-// One message per verse, exactly in the shape Hossam set:
-//   Sura line, the Arabic verse, ---- , the translation, ----- , source block.
-// The source block is written in the language of the chosen translation.
+// One message per verse, in the shape Hossam set:
+//   Arabic sura line, the Uthmani verse, ---- , the translation, ___ ,
+//   the sura line in the translation's language, ----- , the source block.
+// Only the Arabic header stays Arabic; everything below the translation is
+// written in the chosen translation's language.
 function fill(tpl, vars) {
   let out = String(tpl || "");
   for (const [k, v] of Object.entries(vars || {})) out = out.replaceAll(`{${k}}`, String(v));
   return out;
+}
+
+function copyPayload(arabic, suraAr, aya) {
+  return `﴿${arabic}﴾\n----\n${suraAr}، الآية ${aya}.`;
 }
 
 function verseMessage(lang, { suraAr, suraSrc, sura, aya, arabic, trText, trTitle, iso }) {
@@ -337,17 +374,28 @@ function verseMessage(lang, { suraAr, suraSrc, sura, aya, arabic, trText, trTitl
     lines.push("");
     lines.push("----");
     lines.push("");
-    lines.push(`<pre>${tg.escapeHtml(truncate(trText, 2600))}</pre>`);
+    lines.push(`<pre>${tg.escapeHtml(truncate(trText, 2400))}</pre>`);
+    lines.push("");
+    lines.push("___");
+    lines.push(tg.escapeHtml(fill(src.sura, { sura: suraSrc, n: sura, aya })));
     lines.push("");
     lines.push("-----");
   }
   lines.push(tg.escapeHtml(src.src));
   lines.push(tg.escapeHtml(src.desc));
-  lines.push(tg.escapeHtml(fill(src.sura, { sura: suraSrc, n: sura, aya })));
   if (trTitle) lines.push(tg.escapeHtml(fill(src.tr, { title: trTitle })));
   lines.push(tg.escapeHtml(src.link));
   lines.push(quranLink(iso, sura, aya));
-  return truncate(lines.join("\n"), 4000);
+  const text = truncate(lines.join("\n"), 4000);
+  // Telegram copies at most 256 characters, so the button only appears when the
+  // whole verse, the rule and the Arabic reference fit; a shortened copy would
+  // be worse than none.
+  const payload = copyPayload(arabic, suraAr, aya);
+  const keyboard =
+    payload.length <= 256
+      ? { inline_keyboard: [[{ text: t(lang, "copy_verse"), copy_text: { text: payload } }]] }
+      : undefined;
+  return { text, keyboard };
 }
 
 async function sendVersePage(env, chatId, user, state, page) {
@@ -388,20 +436,17 @@ async function sendVersePage(env, chatId, user, state, page) {
     const suraData = trCache.get(v.sura);
     const entry = suraData && suraData[String(v.aya)];
     const trText = entry && entry[0] ? entry[0] : null;
-    await tg.send(
-      env,
-      chatId,
-      verseMessage(lang, {
-        suraAr: names.ar,
-        suraSrc: names.local,
-        sura: v.sura,
-        aya: v.aya,
-        arabic: v.text,
-        trText,
-        trTitle: iso === "ar" ? trTitle : transName(tkey, trTitle),
-        iso,
-      })
-    );
+    const built = verseMessage(lang, {
+      suraAr: names.ar,
+      suraSrc: names.local,
+      sura: v.sura,
+      aya: v.aya,
+      arabic: v.text,
+      trText,
+      trTitle: iso === "ar" ? trTitle : transName(tkey, trTitle),
+      iso,
+    });
+    await tg.send(env, chatId, built.text, { reply_markup: built.keyboard });
   }
   return showPage(env, chatId, user.uid, user, page);
 }
@@ -434,8 +479,6 @@ async function showPage(env, chatId, uid, user, page) {
     state = null;
   }
   if (!state || !state.ids || !state.ids.length) return;
-  const iso = fresh.iso || "ar";
-  const src = sourceBlock(iso);
   const size = PAGE_SIZE_DEFAULT;
   const total = state.ids.length;
   const pages = Math.ceil(total / size);
@@ -446,9 +489,9 @@ async function showPage(env, chatId, uid, user, page) {
   const rows = [];
   const nav = [];
   if (p > 0) nav.push({ text: t(lang, "prev"), callback_data: `pg:${p - 1}${tok}` });
-  if (p < pages - 1) nav.push({ text: src.more, callback_data: `pg:${p + 1}${tok}` });
+  if (p < pages - 1) nav.push({ text: t(lang, "next"), callback_data: `pg:${p + 1}${tok}` });
   if (nav.length) rows.push(nav);
-  if (state.t) rows.push([{ text: src.hadith, callback_data: `h:0:${state.t}` }]);
+  if (state.t) rows.push([{ text: t(lang, "search_hadiths"), callback_data: `h:0:${state.t}` }]);
   const a = p * size + 1;
   const b = Math.min(total, (p + 1) * size);
   const info = t(lang, "page", { a, b, n: total });

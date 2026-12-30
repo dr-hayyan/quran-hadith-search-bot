@@ -53,18 +53,22 @@ const EN = {
   tr_line: "Translation: {title}",
   link_line: "Direct link to the verse:",
   hadith_head: "Hadith",
+  copy_verse: "📋 Copy the verse",
+  menu_hint: "The buttons below take you back to the menu at any time.",
 };
 
 const OVERRIDES = {
   ar: {
+    copy_verse: "📋 نسخ الآية",
+    menu_hint: "الأزرار تحت بترجّعك للقائمة في أي وقت.",
     welcome: "السلام عليكم 🌙\n\nهذا البوت للبحث في القرآن الكريم والأحاديث النبوية.\n\nابعت أي كلمة أو جملة، أو رسالة صوتية، وهتظهر لك كل الآيات اللي فيها الكلمة — الآية بالعربي، وتحتها الترجمة اللي اخترتها.",
     choose_lang: "اختر اللغة اللي بتدعو بيها:",
     choose_tr: "اختر نسخة الترجمة اللي تحب تظهر بيها الآيات:",
     saved: "تم الحفظ: {lang} — {tr}\n\nابعت كلمة للبحث، مثال: عيسى",
     search_hint: "ابعت كلمة أو جملة أو رسالة صوتية.",
     searching: "جاري البحث…",
-    no_results: "لم أجد آية فيها: {q}",
-    no_results_hint: "جرّب كلمة واحدة، أو صيغة أقصر منها.",
+    no_results: "مفيش نتيجة لـ: {q}",
+    no_results_hint: "جرّب كلمة تانية.",
     results_title: "وجدت {n} آية فيها: {q}",
     more: "بقية النتائج:",
     prev: "⬅️ السابق",

@@ -4,6 +4,17 @@ import { normalize, normalizeExpanded, tokenVariants, distance } from "./arabic.
 const MAX_VERSES = 300; // hard cap per search
 const MAX_TOKENS = 8;
 
+// D1 rejects a query with more than 100 bound parameters, so every IN (...) list
+// is sent in slices of 90. A common word ("كنتم", 191 verses) would otherwise
+// throw and the bot would answer nothing at all.
+const PARAM_LIMIT = 90;
+
+function slice(list, size = PARAM_LIMIT) {
+  const out = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
 function parseIds(csv) {
   if (!csv) return [];
   return csv.split(",").map(Number);
@@ -21,13 +32,15 @@ async function loadPostings(db, table, tokens) {
   const list = [...variants].slice(0, 400);
   const map = new Map();
   if (!list.length) return map;
-  const { results } = await db
-    .prepare(
-      `SELECT token, ids FROM ${table} WHERE token IN (${list.map(() => "?").join(",")})`
-    )
-    .bind(...list)
-    .all();
-  for (const r of results || []) map.set(r.token, parseIds(r.ids));
+  for (const part of slice(list)) {
+    const { results } = await db
+      .prepare(
+        `SELECT token, ids FROM ${table} WHERE token IN (${part.map(() => "?").join(",")})`
+      )
+      .bind(...part)
+      .all();
+    for (const r of results || []) map.set(r.token, parseIds(r.ids));
+  }
   return map;
 }
 
@@ -110,7 +123,24 @@ export async function searchQuran(db, query) {
       res = await searchIds(db, "postings", exp);
     }
   }
-  if (!res.ids.length) return { ...res, tokens, rows: [] };
+  if (!res.ids.length) {
+    // the word index did not match (a stale index, or a word the tokenizer
+    // split differently): scan the normalised verse text before giving up
+    const n = normalize(query);
+    if (n) {
+      const { results } = await db
+        .prepare(
+          `SELECT id, sura, aya, text FROM verses
+           WHERE norm LIKE ?1 OR norm2 LIKE ?1 ORDER BY id LIMIT 300`
+        )
+        .bind(`%${n}%`)
+        .all();
+      if (results && results.length) {
+        return { ids: results.map((r) => r.id), total: results.length, tokens, rows: results, limited: false };
+      }
+    }
+    return { ...res, tokens, rows: [] };
+  }
   const { results } = await db
     .prepare(
       `SELECT id, sura, aya, text, norm, norm2 FROM verses WHERE id IN (${res.ids
@@ -220,15 +250,20 @@ export async function hadithTranslation(db, lang, hid) {
 
 export async function verseRows(db, ids) {
   if (!ids.length) return [];
-  const { results } = await db
-    .prepare(
-      `SELECT id, sura, aya, text FROM verses WHERE id IN (${ids
-        .map(() => "?")
-        .join(",")}) ORDER BY id`
-    )
-    .bind(...ids)
-    .all();
-  return results || [];
+  const out = [];
+  for (const part of slice(ids)) {
+    const { results } = await db
+      .prepare(
+        `SELECT id, sura, aya, text FROM verses WHERE id IN (${part
+          .map(() => "?")
+          .join(",")}) ORDER BY id`
+      )
+      .bind(...part)
+      .all();
+    for (const r of results || []) out.push(r);
+  }
+  out.sort((a, b) => a.id - b.id);
+  return out;
 }
 
 // one row per sura per translation: {aya: [text, footnotes]}

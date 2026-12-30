@@ -1,5 +1,7 @@
-// Speech to text. Tries Groq Whisper first, then Cloudflare Workers AI Whisper,
-// then Deepgram. All free tiers; each failure falls through to the next.
+// Speech to text. Gemini first (it keeps the spoken language and script, so an
+// Arabic recitation comes back in Arabic letters instead of a Latin
+// transliteration), then Groq Whisper, then Cloudflare Workers AI, then
+// Deepgram. All free tiers; each failure falls through to the next.
 
 const PROMPT_LANG_HINT =
   "The audio is usually Arabic (Qur'an, hadith, or a short question), but may be in any language. " +
@@ -15,6 +17,53 @@ function toBase64(bytes) {
   return btoa(binary);
 }
 
+async function viaGemini(env, bytes, mime) {
+  if (!env.GEMINI_API_KEY) return "";
+  const models = ["gemini-3.5-flash", "gemini-3.5-flash-lite"];
+  const body = {
+    contents: [
+      {
+        parts: [
+          {
+            text:
+              "Transcribe this audio exactly as it is spoken, in its own language and script. " +
+              "Arabic must stay in Arabic letters, never in Latin transliteration. " +
+              "It is usually a Qur'an verse, a hadith, or a short question. " +
+              "Return only the transcript, with no commentary.",
+          },
+          { inline_data: { mime_type: mime, data: toBase64(bytes) } },
+        ],
+      },
+    ],
+    generationConfig: { temperature: 0, maxOutputTokens: 400 },
+  };
+  for (const model of models) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+          body: JSON.stringify(body),
+        }
+      );
+      if (!res.ok) {
+        console.log("gemini stt failed", model, res.status, (await res.text()).slice(0, 160));
+        continue;
+      }
+      const data = await res.json();
+      const text = ((data.candidates || [])[0]?.content?.parts || [])
+        .map((p) => p.text || "")
+        .join(" ")
+        .trim();
+      if (text) return text;
+    } catch (e) {
+      console.log("gemini stt error", model, String(e).slice(0, 140));
+    }
+  }
+  return "";
+}
+
 async function viaGroq(env, bytes, mime) {
   if (!env.GROQ_API_KEY) return "";
   const form = new FormData();
@@ -22,7 +71,8 @@ async function viaGroq(env, bytes, mime) {
   form.append("model", "whisper-large-v3");
   form.append("response_format", "json");
   form.append("temperature", "0");
-  form.append("language", "ar");
+  // no forced language: forcing "ar" made Whisper transliterate other languages
+  form.append("prompt", PROMPT_LANG_HINT);
   const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
     method: "POST",
     headers: { authorization: `Bearer ${env.GROQ_API_KEY}` },
@@ -85,6 +135,7 @@ async function viaDeepgram(env, bytes, mime) {
 
 export async function transcribe(env, bytes, mimeType = "audio/ogg") {
   const chain = [
+    ["gemini", () => viaGemini(env, bytes, mimeType)],
     ["groq", () => viaGroq(env, bytes, mimeType)],
     ["workers-ai", () => viaWorkersAi(env, bytes)],
     ["deepgram", () => viaDeepgram(env, bytes, mimeType)],
@@ -103,4 +154,4 @@ export async function transcribe(env, bytes, mimeType = "audio/ogg") {
   return { text: "", error: tried.join(",") };
 }
 
-export const _unused = { toBase64, PROMPT_LANG_HINT };
+export const _unused = { PROMPT_LANG_HINT };
