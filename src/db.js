@@ -374,8 +374,15 @@ export async function saveUserKV(env, uid, fields) {
       console.log("kv put failed", String(e).slice(0, 100));
     }
   }
-  // D1 is read-only for this bot: every user action used to write two rows
-  // here and that is what burns the 100k/day D1 write budget. KV is the store.
+  // On Cloudflare KV is the store: the old D1 mirror wrote two rows per user
+  // action and that is what burned the 100k/day D1 write budget. D1 is only a
+  // fallback for a deployment that has no KV binding at all.
+  if (!env.USERS) {
+    try {
+      await upsertUser(env.DB, uid);
+      await saveUser(env.DB, uid, state);
+    } catch {}
+  }
   return saved;
 }
 
