@@ -335,25 +335,25 @@ def main():
 
 SCHEMA = """
 
-CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
-CREATE TABLE trans(key TEXT PRIMARY KEY, iso TEXT, title TEXT, direction TEXT,
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS trans(key TEXT PRIMARY KEY, iso TEXT, title TEXT, direction TEXT,
                    version TEXT, updated INTEGER);
-CREATE TABLE sura_names(iso TEXT, sura INTEGER, name TEXT, PRIMARY KEY(iso,sura));
-CREATE TABLE surahs(sura INTEGER PRIMARY KEY, ayas INTEGER, name_ar TEXT, name_en TEXT);
-CREATE TABLE verses(id INTEGER PRIMARY KEY, sura INTEGER, aya INTEGER, text TEXT,
+CREATE TABLE IF NOT EXISTS sura_names(iso TEXT, sura INTEGER, name TEXT, PRIMARY KEY(iso,sura));
+CREATE TABLE IF NOT EXISTS surahs(sura INTEGER PRIMARY KEY, ayas INTEGER, name_ar TEXT, name_en TEXT);
+CREATE TABLE IF NOT EXISTS verses(id INTEGER PRIMARY KEY, sura INTEGER, aya INTEGER, text TEXT,
                     norm TEXT, norm2 TEXT);
-CREATE TABLE postings(token TEXT PRIMARY KEY, ids TEXT);
-CREATE TABLE tr_sura(key TEXT, sura INTEGER, json TEXT, PRIMARY KEY(key,sura));
-CREATE TABLE users(uid INTEGER PRIMARY KEY, iso TEXT, tkey TEXT, created INTEGER,
+CREATE TABLE IF NOT EXISTS postings(token TEXT PRIMARY KEY, ids TEXT);
+CREATE TABLE IF NOT EXISTS tr_sura(key TEXT, sura INTEGER, json TEXT, PRIMARY KEY(key,sura));
+CREATE TABLE IF NOT EXISTS users(uid INTEGER PRIMARY KEY, iso TEXT, tkey TEXT, created INTEGER,
                    seen INTEGER, state TEXT, tmp TEXT, n_results INTEGER DEFAULT 3);
-CREATE TABLE hadiths(id INTEGER PRIMARY KEY, book TEXT, number TEXT, text TEXT,
+CREATE TABLE IF NOT EXISTS hadiths(id INTEGER PRIMARY KEY, book TEXT, number TEXT, text TEXT,
                      norm TEXT, grade TEXT, ref TEXT);
-CREATE TABLE hadith_postings(token TEXT PRIMARY KEY, ids TEXT);
-CREATE TABLE hadith_books(id TEXT PRIMARY KEY, name_ar TEXT, name_en TEXT, source TEXT);
-CREATE TABLE aliases(word TEXT PRIMARY KEY, target TEXT);
-CREATE INDEX idx_postings_token ON postings(token);
-CREATE INDEX idx_hadith_postings_token ON hadith_postings(token);
-CREATE INDEX idx_verses_sura ON verses(sura, aya);
+CREATE TABLE IF NOT EXISTS hadith_postings(token TEXT PRIMARY KEY, ids TEXT);
+CREATE TABLE IF NOT EXISTS hadith_books(id TEXT PRIMARY KEY, name_ar TEXT, name_en TEXT, source TEXT);
+CREATE TABLE IF NOT EXISTS aliases(word TEXT PRIMARY KEY, target TEXT);
+CREATE INDEX IF NOT EXISTS idx_postings_token ON postings(token);
+CREATE INDEX IF NOT EXISTS idx_hadith_postings_token ON hadith_postings(token);
+CREATE INDEX IF NOT EXISTS idx_verses_sura ON verses(sura, aya);
 """
 
 ALIASES = [
@@ -400,27 +400,32 @@ def dump_sql():
             add(stmt + ";")
     flush()
 
-    add("DELETE FROM verses; DELETE FROM postings; DELETE FROM tr_sura; "
-        "DELETE FROM sura_names; DELETE FROM trans; DELETE FROM surahs; "
-        "DELETE FROM hadiths; DELETE FROM hadith_postings; DELETE FROM hadith_books; "
-        "DELETE FROM aliases;")
+    # No DELETE: the import is applied chunk by chunk and may be interrupted (D1
+    # has a daily row-write budget), so every statement must be an idempotent
+    # upsert. Wiping a table first would leave the bot with no data if the run
+    # stopped halfway. The hadith tables are never dumped here: they are loaded
+    # once from their own source and must survive a Qur'an rebuild.
 
     for row in db.execute("SELECT key,iso,title,direction,version,updated FROM trans"):
-        add("INSERT INTO trans VALUES(" + ",".join([q(row[0]), q(row[1]), q(row[2]),
+        add("INSERT OR REPLACE INTO trans VALUES(" + ",".join([q(row[0]), q(row[1]), q(row[2]),
                                                     q(row[3]), q(row[4]), str(row[5])]) + ");")
     for row in db.execute("SELECT iso,sura,name FROM sura_names"):
-        add(f"INSERT INTO sura_names VALUES({q(row[0])},{row[1]},{q(row[2])});")
+        add(f"INSERT OR REPLACE INTO sura_names VALUES({q(row[0])},{row[1]},{q(row[2])});")
     for row in db.execute("SELECT sura,ayas,name_ar,name_en FROM surahs"):
-        add(f"INSERT INTO surahs VALUES({row[0]},{row[1]},{q(row[2])},{q(row[3])});")
+        add(f"INSERT OR REPLACE INTO surahs VALUES({row[0]},{row[1]},{q(row[2])},{q(row[3])});")
     for row in db.execute("SELECT id,sura,aya,text,norm,norm2 FROM verses"):
-        add(f"INSERT INTO verses VALUES({row[0]},{row[1]},{row[2]},{q(row[3])},{q(row[4])},{q(row[5])});")
+        add(f"INSERT OR REPLACE INTO verses VALUES({row[0]},{row[1]},{row[2]},{q(row[3])},{q(row[4])},{q(row[5])});")
     for row in db.execute("SELECT token,ids FROM postings"):
-        add(f"INSERT INTO postings VALUES({q(row[0])},{q(row[1])});")
+        add(f"INSERT OR REPLACE INTO postings VALUES({q(row[0])},{q(row[1])});")
     for row in db.execute("SELECT key,sura,json FROM tr_sura"):
-        add(f"INSERT INTO tr_sura VALUES({q(row[0])},{row[1]},{q(row[2])});")
+        add(f"INSERT OR REPLACE INTO tr_sura VALUES({q(row[0])},{row[1]},{q(row[2])});")
     for row in db.execute("SELECT word,target FROM aliases"):
-        add(f"INSERT INTO aliases VALUES({q(row[0])},{q(row[1])});")
+        add(f"INSERT OR REPLACE INTO aliases VALUES({q(row[0])},{q(row[1])});")
     for row in db.execute("SELECT k,v FROM meta"):
+        # built_at changes on every build; dumping it would make the data hash
+        # change every run and re-import the whole database for nothing.
+        if row[0] == "built_at":
+            continue
         add(f"INSERT OR REPLACE INTO meta VALUES({q(row[0])},{q(row[1])});")
     flush()
     db.close()
