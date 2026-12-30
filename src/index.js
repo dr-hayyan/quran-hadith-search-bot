@@ -118,12 +118,17 @@ async function sendHadiths(env, chatId, user, query, limit = 3) {
     let body = `🕌 <b>${tg.escapeHtml(head || t(lang, "hadith_head"))}</b>\n${tg.escapeHtml(
       row.text
     )}`;
-    if (row.number) body += `\n<i>${tg.escapeHtml(row.number)}</i>`;
+    if (row.number) {
+      // the source field lists every reference edition; the first line is the
+      // hadith's own book reference, the rest is a long bibliography.
+      const first = String(row.number).split("\n")[0].slice(0, 240);
+      body += `\n<i>${tg.escapeHtml(first)}</i>`;
+    }
     await tg.send(env, chatId, truncate(body, 4000));
     if (iso !== "ar") {
       const tr = await db.hadithTranslation(env.DB, iso, row.id);
       if (tr && tr.text) {
-        await tg.send(env, chatId, `<code>${tg.escapeHtml(truncate(tr.text, 2600))}</code>`);
+        await tg.send(env, chatId, `<pre>${tg.escapeHtml(truncate(tr.text, 2600))}</pre>`);
       }
     }
   }
@@ -312,7 +317,7 @@ function verseMessage(lang, { suraName, sura, aya, arabic, trText, trTitle, iso 
   parts.push(`﴿${tg.escapeHtml(arabic)}﴾`);
   if (trText) {
     parts.push("----");
-    parts.push(`<code>${tg.escapeHtml(truncate(trText, 2600))}</code>`);
+    parts.push(`<pre>${tg.escapeHtml(truncate(trText, 2600))}</pre>`);
     parts.push("-----");
   }
   parts.push(`<b>${t(lang, "source")}</b>`);
