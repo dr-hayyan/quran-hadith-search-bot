@@ -205,6 +205,13 @@ def main():
             print(f"::warning::daily budget reached ({written}/{BUDGET}); {table} waits for tomorrow")
             put_meta([(day_key, str(written))])
             return 0
+        if 0 < tgt <= 50 and src <= remaining:
+            # a handful of rows from an aborted run: clear them so the import
+            # starts on an empty table (an import inserts, it does not replace)
+            code, out, err = wrangler(TARGET, ["execute", "--command", f"DELETE FROM {table}"])
+            if code == 0:
+                written += tgt
+                tgt = 0
         path = export_table(table)
         if tgt == 0 and src <= remaining:
             ok, msg = import_table(table, path)
