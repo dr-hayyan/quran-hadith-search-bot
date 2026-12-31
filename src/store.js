@@ -4,7 +4,11 @@
 import * as d1 from "./db.js";
 import * as st from "./static.js";
 
-const isStatic = (env) => env && env.STATIC_DATA === "1" && !!env.ASSETS;
+// The files are the store whenever the assets are bound; USE_D1=1 goes back to
+// the database. (A var already written into the Worker by an earlier deploy is
+// kept by wrangler, so the flag that turns the new path off is the one that
+// must be absent.)
+const isStatic = (env) => !!env && !!env.ASSETS && env.USE_D1 !== "1";
 
 function pick(env, name) {
   const mod = isStatic(env) ? st : d1;

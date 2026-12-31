@@ -9,9 +9,8 @@ workers_dev = true
 directory = "./static"
 binding = "ASSETS"
 
-[vars]
-# 1 = read the bundled data and the asset files, 0 = keep reading D1
-STATIC_DATA = "0"
+# No switch here: the Worker reads the files whenever ASSETS is bound. Set the
+# variable USE_D1=1 in the dashboard to fall back to the D1 database.
 
 [ai]
 binding = "AI"

@@ -41,7 +41,7 @@ export default {
       }
       const h = await db.searchHadith(env, "النيات");
       const s = await db.stats(env);
-      const store = env.STATIC_DATA === "1" && env.ASSETS ? "static" : "d1";
+      const store = env.ASSETS && env.USE_D1 !== "1" ? "static" : "d1";
       return new Response(
         `store=${store} verses=${s.verses} hadiths=${s.hadiths} editions=${s.translations} | ${out.join(" ")} | hadith:${h.rows.length}`,
         { headers: { "content-type": "text/plain; charset=utf-8" } }
