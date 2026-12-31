@@ -312,7 +312,8 @@ async function onCallback(env, cq) {
     const fresh = (await db.getUserKV(env, uid)) || user;
     const payload = await copyPayload(env, fresh, what, Number(idStr), mode);
     if (!payload) return;
-    await tg.send(env, chatId, `<i>${t(lang, "long_copy_hint")}</i>`);
+    // the verse copy is meant to read as one foreign block, so no hint line
+    if (mode !== "f") await tg.send(env, chatId, `<i>${t(lang, "long_copy_hint")}</i>`);
     return tg.send(env, chatId, `<pre>${tg.escapeHtml(truncate(payload, 3800))}</pre>`);
   }
   if (kind === "vt") {
@@ -341,7 +342,7 @@ async function onCallback(env, cq) {
     const data = await db.translationsFor(env, key, v.sura);
     const entry = data && data[String(v.aya)];
     const trText = entry && entry[0] ? entry[0] : null;
-    const built = verseMessage(lang, {
+    const built = verseMessages(lang, {
       id: v.id,
       suraAr,
       suraSrc,
@@ -349,10 +350,10 @@ async function onCallback(env, cq) {
       aya: v.aya,
       arabic: v.text,
       trText,
-      trTitle: iso === "ar" ? info.title : transName(key, info.title),
       iso,
     });
-    return tg.send(env, chatId, built.text, { reply_markup: built.keyboard });
+    await tg.send(env, chatId, built[0].text);
+    return tg.send(env, chatId, built[1].text, { reply_markup: built[1].keyboard });
   }
   if (kind === "pt") {
     await tg.answerCallback(env, cq.id);
@@ -539,6 +540,13 @@ async function copyPayload(env, user, kind, id, mode) {
       const entry = map && map[String(v.aya)];
       trText = entry && entry[0] ? entry[0] : null;
     }
+    if (mode === "f") {
+      // what the copy button carries: the translation and its reference line,
+      // nothing in Arabic
+      const src = sourceBlock(iso);
+      const ref = fill(src.sura, { sura: suraSrc, n: v.sura, aya: v.aya });
+      return trText ? `${trText}\n\n${ref}` : ref;
+    }
     return verseSourceText({ trText, suraSrc, sura: v.sura, aya: v.aya, trTitle, iso });
   }
   const row = await db.hadithById(env, id);
@@ -555,32 +563,46 @@ function copyButton(label, text, callback) {
   return { text: label, callback_data: callback };
 }
 
-function verseMessage(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, trTitle, iso }) {
+// Labels for the copy button, in the translation's own language.
+const COPY_LABEL = {
+  ar: "نسخ الآية",
+  en: "Copy verse",
+  es: "Copiar versículo",
+  pt: "Copiar versículo",
+  fr: "Copier le verset",
+  de: "Vers kopieren",
+  tr: "Ayeti kopyala",
+  id: "Salin ayat",
+  ru: "Копировать аят",
+  ur: "آیت کاپی کریں",
+  fa: "کپی آیه",
+  bn: "আয়াত কপি করুন",
+  hi: "आयत कॉपी करें",
+  zh: "复制经文",
+  sw: "Nakili aya",
+};
+const copyLabel = (iso) => COPY_LABEL[String(iso || "").toLowerCase()] || COPY_LABEL.en;
+
+// Two messages per verse: the Arabic block stands alone, then the foreign block
+// carries the translation, its reference line and the link — all in the chosen
+// language — with a button that copies exactly that foreign text.
+function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, iso }) {
   const src = sourceBlock(iso);
   const head = `<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya }))}</b>`;
-  // one code block holds the verse, the translation and the source, so
-  // Telegram's own copy button on the block copies all three together
-  const block = [`﴿${arabic}﴾`];
-  if (trText) block.push("", "----", "", truncate(trText, 2400));
-  block.push("", "___", "", fill(src.sura, { sura: suraSrc, n: sura, aya }), "", "-----");
-  block.push(src.src, src.desc);
-  if (trTitle) block.push(fill(src.tr, { title: trTitle }));
-  block.push(src.link, quranLink(iso, sura, aya));
-  const text = `${head}\n\n<pre>${tg.escapeHtml(truncate(block.join("\n"), 3300))}</pre>`;
-  const copies = {
-    only: arabic,
-    source: verseSourceText({ trText, suraSrc, sura, aya, trTitle, iso }),
-  };
+  const arabicMsg = `${head}\n﴿${tg.escapeHtml(arabic)}﴾`;
+
+  const ref = fill(src.sura, { sura: suraSrc, n: sura, aya });
+  const body = trText ? `${trText}\n\n${ref}` : ref;
+  const foreignMsg = `<pre>${tg.escapeHtml(truncate(body, 3200))}</pre>\n\n${tg.escapeHtml(
+    src.link
+  )}\n${quranLink(iso, sura, aya)}`;
   const keyboard = {
-    inline_keyboard: [
-      [
-        copyButton(t(lang, "copy_verse_only"), copies.only, `cp:v:${id}:o`),
-        copyButton(t(lang, "copy_verse_source"), copies.source, `cp:v:${id}:s`),
-      ],
-      [{ text: t(lang, "change_translation"), callback_data: `vt:${id}` }],
-    ],
+    inline_keyboard: [[copyButton(copyLabel(iso), body, `cp:v:${id}:f`)]],
   };
-  return { text, keyboard };
+  return [
+    { text: arabicMsg },
+    { text: foreignMsg, keyboard },
+  ];
 }
 
 async function sendVersePage(env, chatId, user, state, page) {
@@ -621,7 +643,7 @@ async function sendVersePage(env, chatId, user, state, page) {
     const suraData = trCache.get(v.sura);
     const entry = suraData && suraData[String(v.aya)];
     const trText = entry && entry[0] ? entry[0] : null;
-    const built = verseMessage(lang, {
+    const built = verseMessages(lang, {
       id: v.id,
       suraAr: names.ar,
       suraSrc: names.local,
@@ -629,10 +651,11 @@ async function sendVersePage(env, chatId, user, state, page) {
       aya: v.aya,
       arabic: v.text,
       trText,
-      trTitle: iso === "ar" ? trTitle : transName(tkey, trTitle),
+      trTitle,
       iso,
     });
-    await tg.send(env, chatId, built.text, { reply_markup: built.keyboard });
+    await tg.send(env, chatId, built[0].text);
+    await tg.send(env, chatId, built[1].text, { reply_markup: built[1].keyboard });
   }
   return showPage(env, chatId, user.uid, user, page);
 }
