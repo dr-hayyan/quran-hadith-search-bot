@@ -308,52 +308,94 @@ async function onCallback(env, cq) {
   }
   if (kind === "cp") {
     await tg.answerCallback(env, cq.id);
-    const [what, idStr, mode] = arg.split(":");
+    const [what, idStr, mode, key] = arg.split(":");
     const fresh = (await db.getUserKV(env, uid)) || user;
-    const payload = await copyPayload(env, fresh, what, Number(idStr), mode);
+    const payload = await copyPayload(env, fresh, what, Number(idStr), mode, key || null);
     if (!payload) return;
     // the verse copy is meant to read as one foreign block, so no hint line
     if (mode !== "f") await tg.send(env, chatId, `<i>${t(lang, "long_copy_hint")}</i>`);
     return tg.send(env, chatId, `<pre>${tg.escapeHtml(truncate(payload, 3800))}</pre>`);
   }
+  if (kind === "vn") {
+    const [idStr, dir, key] = arg.split(":");
+    const cur = (await db.verseRows(env, [Number(idStr)]))[0];
+    if (!cur) return tg.answerCallback(env, cq.id);
+    const targetId = dir === "n" ? cur.id + 1 : cur.id - 1;
+    const target = targetId > 0 ? (await db.verseRows(env, [targetId]))[0] : null;
+    if (!target || target.sura !== cur.sura) {
+      return tg.answerCallback(
+        env,
+        cq.id,
+        dir === "n" ? t(lang, "last_verse") : t(lang, "first_verse")
+      );
+    }
+    await tg.answerCallback(env, cq.id);
+    const info = key ? await db.editionInfo(env, key) : null;
+    return renderVerse(env, chatId, lang, target, key || user.tkey, (info && info.iso) || user.iso || "ar");
+  }
   if (kind === "vt") {
     await tg.answerCallback(env, cq.id);
-    const fresh = (await db.getUserKV(env, uid)) || user;
-    const list = await db.translationsByIso(env, fresh.iso || "ar");
+    const [idStr, key] = splitOnce(arg);
+    const langs = await db.languageList(env);
+    const rows = [];
+    for (let i = 0; i < Math.min(langs.length, 12); i += 2) {
+      rows.push(
+        langs.slice(i, i + 2).map((l) => ({
+          text: `${arabicName(l.iso)} (${l.n})`,
+          callback_data: `vtl:${idStr}:${l.iso}:0`,
+        }))
+      );
+    }
+    if (langs.length > 12) {
+      rows.push([{ text: "…", callback_data: `vtl:${idStr}:*:12` }]);
+    }
+    return tg.send(env, chatId, t(lang, "choose_lang_verse"), {
+      reply_markup: { inline_keyboard: rows },
+    });
+  }
+  if (kind === "vtl") {
+    await tg.answerCallback(env, cq.id);
+    const [idStr, iso, pageStr] = arg.split(":");
+    const page = Number(pageStr) || 0;
+    if (iso === "*") {
+      // the rest of the languages, twelve at a time
+      const langs = await db.languageList(env);
+      const slice = langs.slice(page, page + 12);
+      const rows = [];
+      for (let i = 0; i < slice.length; i += 2) {
+        rows.push(
+          slice.slice(i, i + 2).map((l) => ({
+            text: `${arabicName(l.iso)} (${l.n})`,
+            callback_data: `vtl:${idStr}:${l.iso}:0`,
+          }))
+        );
+      }
+      const nav = [];
+      if (page > 0) nav.push({ text: "◀️", callback_data: `vtl:${idStr}:*:${page - 12}` });
+      if (page + 12 < langs.length)
+        nav.push({ text: "▶️", callback_data: `vtl:${idStr}:*:${page + 12}` });
+      if (nav.length) rows.push(nav);
+      return tg.send(env, chatId, t(lang, "choose_lang_verse"), {
+        reply_markup: { inline_keyboard: rows },
+      });
+    }
+    const list = await db.translationsByIso(env, iso);
     if (!list.length) return tg.send(env, chatId, t(lang, "error"));
     const rows = list
       .slice(0, 40)
-      .map((tr) => [{ text: shortTitle(tr.title), callback_data: `vts:${arg}:${tr.key}` }]);
-    return tg.send(env, chatId, t(lang, "choose_tr_verse"), {
+      .map((tr) => [{ text: shortTitle(tr.title), callback_data: `vts:${idStr}:${tr.key}` }]);
+    return tg.send(env, chatId, `${t(lang, "choose_tr_verse")}\n\n🌐 <b>${arabicName(iso)}</b>`, {
       reply_markup: { inline_keyboard: rows },
     });
   }
   if (kind === "vts") {
     await tg.answerCallback(env, cq.id);
     const [idStr, key] = splitOnce(arg);
-    const rows = await db.verseRows(env, [Number(idStr)]);
-    const v = rows[0];
+    const v = (await db.verseRows(env, [Number(idStr)]))[0];
     if (!v) return;
     const info = await db.editionInfo(env, key);
     if (!info) return;
-    const iso = info.iso || "ar";
-    const suraAr = (await db.suraName(env, "ar", v.sura)) || `سورة ${v.sura}`;
-    const suraSrc = iso === "ar" ? suraAr : (await db.suraName(env, iso, v.sura)) || suraAr;
-    const data = await db.translationsFor(env, key, v.sura);
-    const entry = data && data[String(v.aya)];
-    const trText = entry && entry[0] ? entry[0] : null;
-    const built = verseMessages(lang, {
-      id: v.id,
-      suraAr,
-      suraSrc,
-      sura: v.sura,
-      aya: v.aya,
-      arabic: v.text,
-      trText,
-      iso,
-    });
-    await tg.send(env, chatId, built[0].text);
-    return tg.send(env, chatId, built[1].text, { reply_markup: built[1].keyboard });
+    return renderVerse(env, chatId, lang, v, key, info.iso || "ar");
   }
   if (kind === "pt") {
     await tg.answerCallback(env, cq.id);
@@ -525,7 +567,7 @@ async function currentTranslation(env, user, iso) {
 
 // rebuild the copy text for a button pressed later: the translation may have
 // changed since the message was sent
-async function copyPayload(env, user, kind, id, mode) {
+async function copyPayload(env, user, kind, id, mode, forcedKey) {
   const iso = user.iso || "ar";
   if (kind === "v") {
     const v = (await db.verseRows(env, [id]))[0];
@@ -533,7 +575,10 @@ async function copyPayload(env, user, kind, id, mode) {
     if (mode === "o") return v.text;
     const suraAr = (await db.suraName(env, "ar", v.sura)) || `سورة ${v.sura}`;
     const suraSrc = iso === "ar" ? suraAr : (await db.suraName(env, iso, v.sura)) || suraAr;
-    const { tkey, trTitle } = await currentTranslation(env, user, iso);
+    const picked = forcedKey
+      ? { tkey: forcedKey, trTitle: (await db.editionInfo(env, forcedKey))?.title }
+      : await currentTranslation(env, user, iso);
+    const { tkey, trTitle } = picked;
     let trText = null;
     if (tkey) {
       const map = await db.translationsFor(env, tkey, v.sura);
@@ -577,6 +622,21 @@ const COPY_LABEL = {
 };
 const copyLabel = (iso) => COPY_LABEL[String(iso || "").toLowerCase()] || COPY_LABEL.en;
 
+// Navigation and per-verse translation buttons, in the translation's language.
+const VERSE_BUTTONS = {
+  ar: { prev: "⬅️ السابق", next: "التالي ➡️", change: "🌐 تغيير الترجمة" },
+  en: { prev: "⬅️ Previous", next: "Next ➡️", change: "🌐 Change translation" },
+  es: { prev: "⬅️ Anterior", next: "Siguiente ➡️", change: "🌐 Cambiar traducción" },
+  pt: { prev: "⬅️ Anterior", next: "Próximo ➡️", change: "🌐 Mudar tradução" },
+  fr: { prev: "⬅️ Précédent", next: "Suivant ➡️", change: "🌐 Changer la traduction" },
+  de: { prev: "⬅️ Zurück", next: "Weiter ➡️", change: "🌐 Übersetzung ändern" },
+  tr: { prev: "⬅️ Önceki", next: "Sonraki ➡️", change: "🌐 Çeviriyi değiştir" },
+  id: { prev: "⬅️ Sebelumnya", next: "Berikutnya ➡️", change: "🌐 Ganti terjemahan" },
+  ru: { prev: "⬅️ Предыдущий", next: "Следующий ➡️", change: "🌐 Сменить перевод" },
+  ur: { prev: "⬅️ پچھلی", next: "اگلی ➡️", change: "🌐 ترجمہ بدلیں" },
+};
+const verseButtons = (iso) => VERSE_BUTTONS[String(iso || "").toLowerCase()] || VERSE_BUTTONS.en;
+
 // The foreign text a copy button carries: the translation, its reference line
 // and the direct link — never any Arabic.
 function foreignCopyText(iso, trText, suraSrc, sura, aya) {
@@ -592,7 +652,7 @@ function foreignCopyText(iso, trText, suraSrc, sura, aya) {
 // Two messages per verse: the Arabic block stands alone, then the foreign block
 // carries the translation, its reference line and the link — all in the chosen
 // language — with a button that copies exactly that foreign text.
-function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, iso }) {
+function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, tkey, iso }) {
   const src = sourceBlock(iso);
   const head = `<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya }))}</b>`;
   const arabicMsg = `${head}\n﴿${tg.escapeHtml(arabic)}﴾`;
@@ -602,15 +662,47 @@ function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, i
   const foreignMsg = `<pre>${tg.escapeHtml(truncate(body, 3200))}</pre>\n\n${tg.escapeHtml(
     src.link
   )}\n${quranLink(iso, sura, aya)}`;
+  const B = verseButtons(iso);
   const keyboard = {
     inline_keyboard: [
-      [copyButton(copyLabel(iso), foreignCopyText(iso, trText, suraSrc, sura, aya), `cp:v:${id}:f`)],
+      [
+        copyButton(copyLabel(iso), foreignCopyText(iso, trText, suraSrc, sura, aya), `cp:v:${id}:f:${tkey}`),
+        { text: B.change, callback_data: `vt:${id}:${tkey}` },
+      ],
+      [
+        { text: B.prev, callback_data: `vn:${id}:p:${tkey}` },
+        { text: B.next, callback_data: `vn:${id}:n:${tkey}` },
+      ],
     ],
   };
   return [
     { text: arabicMsg },
     { text: foreignMsg, keyboard },
   ];
+}
+
+async function renderVerse(env, chatId, lang, v, tkey, iso) {
+  const suraAr = (await db.suraName(env, "ar", v.sura)) || `سورة ${v.sura}`;
+  const suraSrc = iso === "ar" ? suraAr : (await db.suraName(env, iso, v.sura)) || suraAr;
+  let trText = null;
+  if (tkey) {
+    const data = await db.translationsFor(env, tkey, v.sura);
+    const entry = data && data[String(v.aya)];
+    trText = entry && entry[0] ? entry[0] : null;
+  }
+  const built = verseMessages(lang, {
+    id: v.id,
+    suraAr,
+    suraSrc,
+    sura: v.sura,
+    aya: v.aya,
+    arabic: v.text,
+    trText,
+    tkey,
+    iso,
+  });
+  await tg.send(env, chatId, built[0].text);
+  return tg.send(env, chatId, built[1].text, { reply_markup: built[1].keyboard });
 }
 
 async function sendVersePage(env, chatId, user, state, page) {
@@ -659,7 +751,7 @@ async function sendVersePage(env, chatId, user, state, page) {
       aya: v.aya,
       arabic: v.text,
       trText,
-      trTitle,
+      tkey,
       iso,
     });
     await tg.send(env, chatId, built[0].text);
