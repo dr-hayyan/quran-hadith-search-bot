@@ -128,6 +128,11 @@ def meta_put(pairs):
 
 def main():
     status_only = "--status" in sys.argv
+    # the Worker reads the static files now, so D1 is no longer on the read
+    # path: an import only runs when it is asked for by name
+    if not status_only and os.environ.get("IMPORT_DATA") != "1":
+        print("D1 import skipped (set IMPORT_DATA=1 to run it)")
+        return 0
     files = chunks()
     if not files:
         print("no data/sql files: run scripts/build_data.py first")

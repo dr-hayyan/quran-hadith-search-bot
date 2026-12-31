@@ -3,6 +3,16 @@ main = "src/index.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
 
+# The Qur'an, the hadiths and the word index ship inside the Worker; each
+# translation edition is a gzipped file served from this directory.
+[assets]
+directory = "./static"
+binding = "ASSETS"
+
+[vars]
+# 1 = read the bundled data and the asset files, 0 = keep reading D1
+STATIC_DATA = "0"
+
 [ai]
 binding = "AI"
 

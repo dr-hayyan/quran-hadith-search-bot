@@ -403,6 +403,7 @@ export async function getUserKV(env, uid) {
       console.log("kv get failed", String(e).slice(0, 100));
     }
   }
+  if (!env.DB) return { uid, ...USER_DEFAULT };
   const row = await getUser(env.DB, uid);
   if (row) {
     const state = { iso: row.iso, tkey: row.tkey, tmp: row.tmp, n_results: row.n_results || 3 };
@@ -432,7 +433,7 @@ export async function saveUserKV(env, uid, fields) {
   // On Cloudflare KV is the store: the old D1 mirror wrote two rows per user
   // action and that is what burned the 100k/day D1 write budget. D1 is only a
   // fallback for a deployment that has no KV binding at all.
-  if (!env.USERS) {
+  if (!env.USERS && env.DB) {
     try {
       await upsertUser(env.DB, uid);
       await saveUser(env.DB, uid, state);
@@ -443,4 +444,12 @@ export async function saveUserKV(env, uid, fields) {
 
 export async function upsertUserKV(env, uid) {
   return getUserKV(env, uid);
+}
+
+// one edition's own row: the title shown under a verse and its language
+export async function editionInfo(db, key) {
+  return await db
+    .prepare(`SELECT key, iso, title FROM trans WHERE key = ?1`)
+    .bind(key)
+    .first();
 }

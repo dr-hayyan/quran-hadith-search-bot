@@ -5,3 +5,8 @@ data/
 *.log
 __pycache__/
 *.pyc
+
+# built from the database by scripts/build_static.py
+static/
+src/static-data/
+data/

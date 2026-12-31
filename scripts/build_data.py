@@ -433,6 +433,11 @@ def dump_sql():
     total = sum(os.path.getsize(os.path.join(OUT_SQL_DIR, f)) for f in files)
     print(f"  sql chunks: {len(files)} files, {total/1e6:.1f} MB")
 
+    # the same data as files the Worker reads without D1
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import build_static
+    build_static.main()
+
 
 if __name__ == "__main__":
     main()
