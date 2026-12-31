@@ -30,6 +30,23 @@ export default {
       return new Response("ok");
     }
     const secret = env.WEBHOOK_SECRET || "";
+    if (request.method === "GET" && secret && url.pathname === `/selftest/${secret}`) {
+      // a cheap proof that the live Worker answers from the data it should:
+      // counts only, behind the same secret as the webhook
+      const words = ["كنتم", "النيات", "عيسى", "النساء", "الصلاة"];
+      const out = [];
+      for (const w of words) {
+        const r = await db.searchQuran(env, w);
+        out.push(`${w}:${r.total}`);
+      }
+      const h = await db.searchHadith(env, "النيات");
+      const s = await db.stats(env);
+      const store = env.STATIC_DATA === "1" && env.ASSETS ? "static" : "d1";
+      return new Response(
+        `store=${store} verses=${s.verses} hadiths=${s.hadiths} editions=${s.translations} | ${out.join(" ")} | hadith:${h.rows.length}`,
+        { headers: { "content-type": "text/plain; charset=utf-8" } }
+      );
+    }
     if (request.method === "POST" && url.pathname === `/tg/${secret}`) {
       if (secret && request.headers.get("x-telegram-bot-api-secret-token") !== secret) {
         return new Response("forbidden", { status: 403 });
