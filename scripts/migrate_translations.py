@@ -42,8 +42,8 @@ BATCH_BYTES = 60000
 CHECKPOINT_EVERY = 20  # batches between progress writes
 
 TABLES = [
-    ("tr_sura", "CREATE TABLE IF NOT EXISTS tr_sura(key TEXT, sura INTEGER, json TEXT, PRIMARY KEY(key,sura))"),
     ("tr_parts", "CREATE TABLE IF NOT EXISTS tr_parts(key TEXT, sura INTEGER, part INTEGER, chunk TEXT, PRIMARY KEY(key,sura,part))"),
+    ("tr_sura", "CREATE TABLE IF NOT EXISTS tr_sura(key TEXT, sura INTEGER, json TEXT, PRIMARY KEY(key,sura))"),
     ("hadith_tr", "CREATE TABLE IF NOT EXISTS hadith_tr(lang TEXT, hid INTEGER, text TEXT, grade TEXT, attribution TEXT, PRIMARY KEY(lang,hid))"),
 ]
 # D1 counts one write per inserted row; the primary-key index is counted with it
@@ -109,6 +109,10 @@ def batches(path):
             s = line.rstrip("\n")
             if not s or s.startswith("PRAGMA"):
                 continue
+            # overwriting a half-copied table is safer than emptying it first:
+            # a delete would spend the day's write budget twice
+            if s.startswith("INSERT INTO"):
+                s = "INSERT OR REPLACE" + s[len("INSERT"):]
             cur.append(s)
             size += len(s.encode("utf-8"))
             rows += 1
@@ -192,34 +196,29 @@ def main():
     for table, _ in TABLES:
         src = count(SOURCE, table)
         tgt = count(TARGET, table)
-        if tgt >= src and src > 0:
+        done = int(m.get(f"mig:{table}") or -1)
+        if done >= 0 and tgt >= src and src > 0:
             print(f"{table}: already complete ({tgt}/{src})")
             continue
-        if written + src > BUDGET:
+        remaining = BUDGET - written
+        if remaining <= 0:
             print(f"::warning::daily budget reached ({written}/{BUDGET}); {table} waits for tomorrow")
             put_meta([(day_key, str(written))])
             return 0
-        if tgt:
-            # a half-copied table is emptied first: the dump inserts, it does not replace
-            code, out, err = wrangler(TARGET, ["execute", "--command", f"DELETE FROM {table}"])
-            if code != 0:
-                print(f"::error::could not clear {table}: {(err or out).strip()[:300]}")
-                return 1
-            written += tgt
         path = export_table(table)
-        ok, msg = import_table(table, path)
-        if ok:
-            written += src
-            put_meta([(day_key, str(written))])
-            print(f"{table}: imported {src} rows")
-            continue
-        print(f"::warning::import of {table} failed, falling back to batches: {msg}")
-        done = int(m.get(f"mig:{table}") or -1)
+        if tgt == 0 and src <= remaining:
+            ok, msg = import_table(table, path)
+            if ok:
+                written += src
+                put_meta([(f"mig:{table}", "999999"), (day_key, str(written))])
+                print(f"{table}: imported {src} rows")
+                continue
+            print(f"::warning::import of {table} failed ({msg}); copying in batches")
         written = copy_in_batches(table, path, done, written)
         if written is None:
             return 1
         put_meta([(day_key, str(written))])
-        print(f"{table}: copied in batches")
+        print(f"{table}: copied in batches ({written}/{BUDGET} today)")
 
     put_meta([(day_key, str(written))])
     print(f"migration complete; written today {written}/{BUDGET}")
