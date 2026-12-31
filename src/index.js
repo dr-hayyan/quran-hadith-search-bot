@@ -689,10 +689,18 @@ const arDigits = (v) => String(v).replace(/[0-9]/g, (d) => AR_DIGITS[Number(d)])
 // The block that gets copied, in the shape Hossam set:
 //   translation, ___, the reference line, ----- , the source block, the link.
 // Every label comes from the source's own per-language catalogue.
+// Some editions prefix each verse with its number ("52. ..."). The copy block
+// starts with the translation itself, so that prefix goes.
+function stripAyaNumber(text, aya) {
+  const m = String(text || "").match(/^\s*\(?(\d{1,3})\)?[.\-–:]?\s+/);
+  if (m && Number(m[1]) === Number(aya)) return String(text).slice(m[0].length);
+  return String(text || "");
+}
+
 function foreignBody(iso, trText, suraSrc, sura, aya, trTitle) {
   const src = sourceBlock(iso);
   const out = [];
-  if (trText) out.push(String(trText).trim(), "", "___", "");
+  if (trText) out.push(stripAyaNumber(trText, aya).trim(), "", "___", "");
   out.push(fill(src.sura, { sura: suraSrc, n: sura, aya }), "", "-----", src.src, src.desc);
   if (trTitle) out.push(fill(src.tr, { title: trTitle }));
   out.push(src.link, quranLink(iso, sura, aya));
