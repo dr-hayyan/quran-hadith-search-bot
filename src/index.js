@@ -637,6 +637,25 @@ const VERSE_BUTTONS = {
 };
 const verseButtons = (iso) => VERSE_BUTTONS[String(iso || "").toLowerCase()] || VERSE_BUTTONS.en;
 
+// The controls under a result follow the translation's language too.
+const UI_LABELS = {
+  ar: { home: "🏠 القائمة الرئيسية", change: "🌐 تغيير الترجمة", hadith: "🔎 ابحث في الأحاديث", prev: "⬅️ السابق", next: "التالي ➡️" },
+  en: { home: "🏠 Main menu", change: "🌐 Change translation", hadith: "🔎 Search the hadiths", prev: "⬅️ Previous", next: "Next ➡️" },
+  es: { home: "🏠 Menú principal", change: "🌐 Cambiar traducción", hadith: "🔎 Buscar en los hadices", prev: "⬅️ Anterior", next: "Siguiente ➡️" },
+  pt: { home: "🏠 Menu principal", change: "🌐 Mudar tradução", hadith: "🔎 Buscar nos hadices", prev: "⬅️ Anterior", next: "Próximo ➡️" },
+  fr: { home: "🏠 Menu principal", change: "🌐 Changer la traduction", hadith: "🔎 Chercher dans les hadiths", prev: "⬅️ Précédent", next: "Suivant ➡️" },
+  de: { home: "🏠 Hauptmenü", change: "🌐 Übersetzung ändern", hadith: "🔎 Hadithe durchsuchen", prev: "⬅️ Zurück", next: "Weiter ➡️" },
+  tr: { home: "🏠 Ana menü", change: "🌐 Çeviriyi değiştir", hadith: "🔎 Hadislerde ara", prev: "⬅️ Önceki", next: "Sonraki ➡️" },
+  id: { home: "🏠 Menu utama", change: "🌐 Ganti terjemahan", hadith: "🔎 Cari hadis", prev: "⬅️ Sebelumnya", next: "Berikutnya ➡️" },
+  ru: { home: "🏠 Главное меню", change: "🌐 Сменить перевод", hadith: "🔎 Поиск по хадисам", prev: "⬅️ Предыдущий", next: "Следующий ➡️" },
+  ur: { home: "🏠 مرکزی فہرست", change: "🌐 ترجمہ بدلیں", hadith: "🔎 احادیث میں تلاش", prev: "⬅️ پچھلی", next: "اگلی ➡️" },
+};
+const uiLabels = (iso) => UI_LABELS[String(iso || "").toLowerCase()] || UI_LABELS.en;
+
+// Arabic-Indic digits for the Arabic block, so it matches the rest of the text.
+const AR_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+const arDigits = (v) => String(v).replace(/[0-9]/g, (d) => AR_DIGITS[Number(d)]);
+
 // The foreign text a copy button carries: the translation, its reference line
 // and the direct link — never any Arabic.
 function foreignCopyText(iso, trText, suraSrc, sura, aya) {
@@ -654,7 +673,7 @@ function foreignCopyText(iso, trText, suraSrc, sura, aya) {
 // language — with a button that copies exactly that foreign text.
 function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, tkey, iso }) {
   const src = sourceBlock(iso);
-  const head = `<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya }))}</b>`;
+  const head = `<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya: arDigits(aya) }))}</b>`;
   const arabicMsg = `${head}\n﴿${tg.escapeHtml(arabic)}﴾`;
 
   const ref = fill(src.sura, { sura: suraSrc, n: sura, aya });
@@ -754,6 +773,16 @@ async function sendVersePage(env, chatId, user, state, page) {
       tkey,
       iso,
     });
+    const isLast = id === ids[ids.length - 1];
+    if (isLast && state.ids.length <= size) {
+      // one page of results: the page controls ride on the last verse message
+      const U = uiLabels(iso);
+      const tok = state.t ? `:${state.t}` : "";
+      built[1].keyboard.inline_keyboard.push([
+        { text: U.home, callback_data: "menu" },
+        { text: U.hadith, callback_data: state.t ? `h:0:${state.t}` : "noop" },
+      ]);
+    }
     await tg.send(env, chatId, built[0].text);
     await tg.send(env, chatId, built[1].text, { reply_markup: built[1].keyboard });
   }
@@ -795,18 +824,20 @@ async function showPage(env, chatId, uid, user, page) {
   if (page !== p) return sendVersePage(env, chatId, fresh, state, p);
 
   const tok = state.t ? `:${state.t}` : "";
+  const U = uiLabels(fresh.iso || "ar");
   const rows = [];
   const nav = [];
-  if (p > 0) nav.push({ text: t(lang, "prev"), callback_data: `pg:${p - 1}${tok}` });
-  if (p < pages - 1) nav.push({ text: t(lang, "next"), callback_data: `pg:${p + 1}${tok}` });
+  if (p > 0) nav.push({ text: U.prev, callback_data: `pg:${p - 1}${tok}` });
+  if (p < pages - 1) nav.push({ text: U.next, callback_data: `pg:${p + 1}${tok}` });
   if (nav.length) rows.push(nav);
   rows.push([
-    { text: t(lang, "menu_home"), callback_data: "menu" },
-    { text: t(lang, "change_translation"), callback_data: `pt:${p}${tok}` },
+    { text: U.home, callback_data: "menu" },
+    { text: U.change, callback_data: `pt:${p}${tok}` },
   ]);
-  if (state.t) rows.push([{ text: t(lang, "search_hadiths"), callback_data: `h:0:${state.t}` }]);
+  if (state.t) rows.push([{ text: U.hadith, callback_data: `h:0:${state.t}` }]);
   const a = p * size + 1;
   const b = Math.min(total, (p + 1) * size);
+  if (pages === 1) return; // the verse messages already carry their own buttons
   const info = t(lang, "page", { a, b, n: total });
   return tg.send(env, chatId, `<i>${info}</i>`, {
     reply_markup: rows.length ? { inline_keyboard: rows } : undefined,
