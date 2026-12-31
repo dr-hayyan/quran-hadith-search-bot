@@ -55,7 +55,9 @@ def today():
 
 
 def wrangler(db, args, timeout=1800):
-    cmd = ["npx", "wrangler", "d1"] + args[:1] + [db, "--remote", "--yes"] + args[1:]
+    # --yes belongs to `execute` only; `export` rejects it
+    extra = ["--yes"] if args[:1] == ["execute"] else []
+    cmd = ["npx", "wrangler", "d1"] + args[:1] + [db, "--remote"] + extra + args[1:]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     return p.returncode, p.stdout, p.stderr
 
