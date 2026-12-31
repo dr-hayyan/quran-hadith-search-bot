@@ -46,8 +46,10 @@ TABLES = [
     ("tr_parts", "CREATE TABLE IF NOT EXISTS tr_parts(key TEXT, sura INTEGER, part INTEGER, chunk TEXT, PRIMARY KEY(key,sura,part))"),
     ("hadith_tr", "CREATE TABLE IF NOT EXISTS hadith_tr(lang TEXT, hid INTEGER, text TEXT, grade TEXT, attribution TEXT, PRIMARY KEY(lang,hid))"),
 ]
-# a row costs two writes when the table has a primary-key index
-WRITES_PER_ROW = 2
+# D1 counts one write per inserted row; the primary-key index is counted with it
+WRITES_PER_ROW = 1
+
+META_DDL = "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)"
 
 
 def today():
@@ -55,8 +57,8 @@ def today():
 
 
 def wrangler(db, args, timeout=1800):
-    # --yes belongs to `execute` only; `export` rejects it
-    extra = ["--yes"] if args[:1] == ["execute"] else []
+    # --yes belongs to `execute`/`import`; `export` rejects it
+    extra = ["--yes"] if args[:1] in (["execute"], ["import"]) else []
     cmd = ["npx", "wrangler", "d1"] + args[:1] + [db, "--remote"] + extra + args[1:]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     return p.returncode, p.stdout, p.stderr
@@ -117,63 +119,112 @@ def batches(path):
         yield "\n".join(cur) + "\n", rows
 
 
-def main():
-    verify_only = "--verify" in sys.argv
-    status_only = "--status" in sys.argv
-
-    if verify_only:
-        for table, _ in TABLES:
-            a = query(SOURCE, f"SELECT count(*) AS n FROM {table}")
-            b = query(TARGET, f"SELECT count(*) AS n FROM {table}")
-            print(f"{table}: source {(a or [{}])[0].get('n')} | target {(b or [{}])[0].get('n')}")
-        return 0
-
+def ensure_schema():
     for _, ddl in TABLES:
         code, out, err = wrangler(TARGET, ["execute", "--command", ddl])
         if code != 0:
             print(f"::error::could not create the target schema: {(err or out).strip()[:300]}")
-            return 1
+            return False
+    code, out, err = wrangler(TARGET, ["execute", "--command", META_DDL])
+    if code != 0:
+        print(f"::error::could not create the meta table: {(err or out).strip()[:300]}")
+        return False
+    return True
+
+
+def count(db, table):
+    rows = query(db, f"SELECT count(*) AS n FROM {table}")
+    return (rows or [{}])[0].get("n") or 0
+
+
+def import_table(table, path):
+    """One call for the whole dump: `d1 import` streams the file to D1."""
+    code, out, err = wrangler(TARGET, ["import", "--file", path], timeout=5400)
+    return code == 0, (err or out).strip()[:400]
+
+
+def copy_in_batches(table, path, done, written):
+    """Fallback when import is unavailable: 60 KB of statements per call."""
+    idx = done
+    for i, (sql, rows) in enumerate(batches(path)):
+        idx = i
+        if i <= done:
+            continue
+        cost = rows * WRITES_PER_ROW
+        if written + cost > BUDGET:
+            print(f"::warning::daily budget reached ({written}/{BUDGET}); {table} stopped at batch {i - 1}")
+            put_meta([(f"mig:{table}", str(i - 1)), (f"writes:{today()}", str(written))])
+            return None
+        chunk = f"/tmp/mig_chunk_{table}_{i}.sql"
+        with open(chunk, "w", encoding="utf-8") as f:
+            f.write(sql)
+        code, out, err = wrangler(TARGET, ["execute", f"--file={chunk}"])
+        os.remove(chunk)
+        if code != 0:
+            print(f"::error::{table} batch {i} failed: {(err or out).strip()[:300]}")
+            put_meta([(f"mig:{table}", str(i - 1)), (f"writes:{today()}", str(written))])
+            return None
+        written += cost
+        if i % CHECKPOINT_EVERY == 0:
+            put_meta([(f"mig:{table}", str(i)), (f"writes:{today()}", str(written))])
+    return written
+
+
+def main():
+    if "--verify" in sys.argv:
+        for table, _ in TABLES:
+            print(f"{table}: source {count(SOURCE, table)} | target {count(TARGET, table)}")
+        return 0
+
+    if not ensure_schema():
+        return 1
 
     m = meta(TARGET)
     day_key = f"writes:{today()}"
     written = int(m.get(day_key) or 0)
-    if status_only:
+
+    if "--status" in sys.argv:
         for table, _ in TABLES:
-            print(f"{table}: done batch {m.get(f'mig:{table}') or 0}")
+            print(f"{table}: source {count(SOURCE, table)} | target {count(TARGET, table)}")
         print(f"written today {written}/{BUDGET}")
         return 0
 
     for table, _ in TABLES:
-        done = int(m.get(f"mig:{table}") or -1)
-        path = export_table(table)
-        idx = -1
-        for i, (sql, rows) in enumerate(batches(path)):
-            idx = i
-            if i <= done:
-                continue
-            cost = rows * WRITES_PER_ROW
-            if written + cost > BUDGET:
-                print(f"::warning::daily budget reached ({written}/{BUDGET}); "
-                      f"{table} stopped at batch {i - 1}")
-                put_meta([(day_key, str(written))])
-                return 0
-            chunk = f"/tmp/mig_chunk_{table}_{i}.sql"
-            with open(chunk, "w", encoding="utf-8") as f:
-                f.write(sql)
-            code, out, err = wrangler(TARGET, ["execute", f"--file={chunk}"])
-            os.remove(chunk)
+        src = count(SOURCE, table)
+        tgt = count(TARGET, table)
+        if tgt >= src and src > 0:
+            print(f"{table}: already complete ({tgt}/{src})")
+            continue
+        if written + src > BUDGET:
+            print(f"::warning::daily budget reached ({written}/{BUDGET}); {table} waits for tomorrow")
+            put_meta([(day_key, str(written))])
+            return 0
+        if tgt:
+            # a half-copied table is emptied first: the dump inserts, it does not replace
+            code, out, err = wrangler(TARGET, ["execute", "--command", f"DELETE FROM {table}"])
             if code != 0:
-                print(f"::error::{table} batch {i} failed: {(err or out).strip()[:300]}")
-                put_meta([(day_key, str(written))])
+                print(f"::error::could not clear {table}: {(err or out).strip()[:300]}")
                 return 1
-            written += cost
-            if i % CHECKPOINT_EVERY == 0 or rows == 0:
-                put_meta([(f"mig:{table}", str(i)), (day_key, str(written))])
-        put_meta([(f"mig:{table}", str(idx)), (day_key, str(written))])
-        print(f"{table}: done ({written} counted rows so far today)")
+            written += tgt
+        path = export_table(table)
+        ok, msg = import_table(table, path)
+        if ok:
+            written += src
+            put_meta([(day_key, str(written))])
+            print(f"{table}: imported {src} rows")
+            continue
+        print(f"::warning::import of {table} failed, falling back to batches: {msg}")
+        done = int(m.get(f"mig:{table}") or -1)
+        written = copy_in_batches(table, path, done, written)
+        if written is None:
+            return 1
+        put_meta([(day_key, str(written))])
+        print(f"{table}: copied in batches")
 
     put_meta([(day_key, str(written))])
     print(f"migration complete; written today {written}/{BUDGET}")
+    for table, _ in TABLES:
+        print(f"{table}: source {count(SOURCE, table)} | target {count(TARGET, table)}")
     return 0
 
 
