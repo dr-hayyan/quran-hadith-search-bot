@@ -576,7 +576,13 @@ async function copyPayload(env, user, kind, id, mode, forcedKey) {
     const suraAr = (await db.suraName(env, "ar", v.sura)) || `سورة ${v.sura}`;
     const suraSrc = iso === "ar" ? suraAr : (await db.suraName(env, iso, v.sura)) || suraAr;
     const picked = forcedKey
-      ? { tkey: forcedKey, trTitle: (await db.editionInfo(env, forcedKey))?.title }
+      ? {
+          tkey: forcedKey,
+          trTitle:
+            iso === "ar"
+              ? (await db.editionInfo(env, forcedKey))?.title
+              : transName(forcedKey, (await db.editionInfo(env, forcedKey))?.title),
+        }
       : await currentTranslation(env, user, iso);
     const { tkey, trTitle } = picked;
     let trText = null;
@@ -585,7 +591,7 @@ async function copyPayload(env, user, kind, id, mode, forcedKey) {
       const entry = map && map[String(v.aya)];
       trText = entry && entry[0] ? entry[0] : null;
     }
-    if (mode === "f") return foreignCopyText(iso, trText, suraSrc, v.sura, v.aya);
+    if (mode === "f") return foreignBody(iso, trText, suraSrc, v.sura, v.aya, trTitle);
     return verseSourceText({ trText, suraSrc, sura: v.sura, aya: v.aya, trTitle, iso });
   }
   const row = await db.hadithById(env, id);
@@ -634,6 +640,11 @@ const VERSE_BUTTONS = {
   id: { prev: "⬅️ Sebelumnya", next: "Berikutnya ➡️", change: "🌐 Ganti terjemahan" },
   ru: { prev: "⬅️ Предыдущий", next: "Следующий ➡️", change: "🌐 Сменить перевод" },
   ur: { prev: "⬅️ پچھلی", next: "اگلی ➡️", change: "🌐 ترجمہ بدلیں" },
+  sw: { prev: "⬅️ Iliyotangulia", next: "Inayofuata ➡️", change: "🌐 Badilisha tafsiri" },
+  fa: { prev: "⬅️ قبلی", next: "بعدی ➡️", change: "🌐 تغییر ترجمه" },
+  bn: { prev: "⬅️ পূর্ববর্তী", next: "পরবর্তী ➡️", change: "🌐 অনুবাদ পরিবর্তন" },
+  hi: { prev: "⬅️ पिछला", next: "अगला ➡️", change: "🌐 अनुवाद बदलें" },
+  zh: { prev: "⬅️ 上一节", next: "下一节 ➡️", change: "🌐 更换翻译" },
 };
 const verseButtons = (iso) => VERSE_BUTTONS[String(iso || "").toLowerCase()] || VERSE_BUTTONS.en;
 
@@ -649,6 +660,7 @@ const UI_LABELS = {
   id: { home: "🏠 Menu utama", change: "🌐 Ganti terjemahan", hadith: "🔎 Cari hadis", prev: "⬅️ Sebelumnya", next: "Berikutnya ➡️" },
   ru: { home: "🏠 Главное меню", change: "🌐 Сменить перевод", hadith: "🔎 Поиск по хадисам", prev: "⬅️ Предыдущий", next: "Следующий ➡️" },
   ur: { home: "🏠 مرکزی فہرست", change: "🌐 ترجمہ بدلیں", hadith: "🔎 احادیث میں تلاش", prev: "⬅️ پچھلی", next: "اگلی ➡️" },
+  sw: { home: "🏠 Menyu kuu", change: "🌐 Badilisha tafsiri", hadith: "🔎 Tafuta katika hadithi", prev: "⬅️ Iliyotangulia", next: "Inayofuata ➡️" },
 };
 const uiLabels = (iso) => UI_LABELS[String(iso || "").toLowerCase()] || UI_LABELS.en;
 
@@ -656,36 +668,31 @@ const uiLabels = (iso) => UI_LABELS[String(iso || "").toLowerCase()] || UI_LABEL
 const AR_DIGITS = "٠١٢٣٤٥٦٧٨٩";
 const arDigits = (v) => String(v).replace(/[0-9]/g, (d) => AR_DIGITS[Number(d)]);
 
-// The foreign text a copy button carries: the translation, its reference line
-// and the direct link — never any Arabic.
-function foreignCopyText(iso, trText, suraSrc, sura, aya) {
+// The block that gets copied, in the shape Hossam set:
+//   translation, ___, the reference line, ----- , the source block, the link.
+// Every label comes from the source's own per-language catalogue.
+function foreignBody(iso, trText, suraSrc, sura, aya, trTitle) {
   const src = sourceBlock(iso);
-  const ref = fill(src.sura, { sura: suraSrc, n: sura, aya });
-  const parts = [];
-  if (trText) parts.push(String(trText).trim());
-  parts.push(ref);
-  parts.push(`${src.link}\n${quranLink(iso, sura, aya)}`);
-  return parts.join("\n\n");
+  const out = [];
+  if (trText) out.push(String(trText).trim(), "", "___", "");
+  out.push(fill(src.sura, { sura: suraSrc, n: sura, aya }), "", "-----", src.src, src.desc);
+  if (trTitle) out.push(fill(src.tr, { title: trTitle }));
+  out.push(src.link, quranLink(iso, sura, aya));
+  return out.join("\n");
 }
 
-// Two messages per verse: the Arabic block stands alone, then the foreign block
-// carries the translation, its reference line and the link — all in the chosen
-// language — with a button that copies exactly that foreign text.
-function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, tkey, iso }) {
-  const src = sourceBlock(iso);
-  const head = `<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya: arDigits(aya) }))}</b>`;
-  const arabicMsg = `${head}\n﴿${tg.escapeHtml(arabic)}﴾`;
-
-  const ref = fill(src.sura, { sura: suraSrc, n: sura, aya });
-  const body = trText ? `${trText}\n\n${ref}` : ref;
-  const foreignMsg = `<pre>${tg.escapeHtml(truncate(body, 3200))}</pre>\n\n${tg.escapeHtml(
-    src.link
-  )}\n${quranLink(iso, sura, aya)}`;
+function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, trTitle, tkey, iso }) {
   const B = verseButtons(iso);
+  // the Arabic block never joins the copied text: it is its own message
+  const head = `<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya: arDigits(aya) }))}</b>`;
+  const arabicMsg = `${head}\n\n﴿${tg.escapeHtml(arabic)}﴾\n____`;
+
+  const body = foreignBody(iso, trText, suraSrc, sura, aya, trTitle);
+  const foreignMsg = `<pre>${tg.escapeHtml(truncate(body, 3600))}</pre>`;
   const keyboard = {
     inline_keyboard: [
       [
-        copyButton(copyLabel(iso), foreignCopyText(iso, trText, suraSrc, sura, aya), `cp:v:${id}:f:${tkey}`),
+        copyButton(copyLabel(iso), body, `cp:v:${id}:f:${tkey}`),
         { text: B.change, callback_data: `vt:${id}:${tkey}` },
       ],
       [
@@ -694,34 +701,7 @@ function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, t
       ],
     ],
   };
-  return [
-    { text: arabicMsg },
-    { text: foreignMsg, keyboard },
-  ];
-}
-
-async function renderVerse(env, chatId, lang, v, tkey, iso) {
-  const suraAr = (await db.suraName(env, "ar", v.sura)) || `سورة ${v.sura}`;
-  const suraSrc = iso === "ar" ? suraAr : (await db.suraName(env, iso, v.sura)) || suraAr;
-  let trText = null;
-  if (tkey) {
-    const data = await db.translationsFor(env, tkey, v.sura);
-    const entry = data && data[String(v.aya)];
-    trText = entry && entry[0] ? entry[0] : null;
-  }
-  const built = verseMessages(lang, {
-    id: v.id,
-    suraAr,
-    suraSrc,
-    sura: v.sura,
-    aya: v.aya,
-    arabic: v.text,
-    trText,
-    tkey,
-    iso,
-  });
-  await tg.send(env, chatId, built[0].text);
-  return tg.send(env, chatId, built[1].text, { reply_markup: built[1].keyboard });
+  return [{ text: arabicMsg }, { text: foreignMsg, keyboard }];
 }
 
 async function sendVersePage(env, chatId, user, state, page) {
@@ -770,6 +750,7 @@ async function sendVersePage(env, chatId, user, state, page) {
       aya: v.aya,
       arabic: v.text,
       trText,
+      trTitle: iso === "ar" ? trTitle : transName(tkey, trTitle),
       tkey,
       iso,
     });
