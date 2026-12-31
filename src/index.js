@@ -41,9 +41,16 @@ export default {
       }
       const h = await db.searchHadith(env, "النيات");
       const s = await db.stats(env);
+      const ed = await db.editionInfo(env, "arabic_yaseer");
+      const tr = await db.translationsFor(env, "arabic_yaseer", 1);
+      const aya1 = tr && tr["1"] && tr["1"][0] ? tr["1"][0].slice(0, 24) : "MISSING";
+      const ht = await db.hadithTranslation(env, "en", 1751);
       const store = env.ASSETS && env.USE_D1 !== "1" ? "static" : "d1";
       return new Response(
-        `store=${store} verses=${s.verses} hadiths=${s.hadiths} editions=${s.translations} | ${out.join(" ")} | hadith:${h.rows.length}`,
+        `store=${store} verses=${s.verses} hadiths=${s.hadiths} editions=${s.translations}` +
+          ` | ${out.join(" ")} | hadith:${h.rows.length}` +
+          ` | edition=${ed ? ed.key : "MISSING"} suras=${tr ? Object.keys(tr).length : 0} aya1=${aya1}` +
+          ` | hadithTr=${ht ? ht.text.slice(0, 20) : "MISSING"}`,
         { headers: { "content-type": "text/plain; charset=utf-8" } }
       );
     }
