@@ -59,6 +59,10 @@ def main():
         return 1
     db = sqlite3.connect(DB_PATH)
     db.row_factory = sqlite3.Row
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    # the hadith corpus is loaded once and never rebuilt, so a build that only
+    # refreshes the Qur'an leaves the committed hadith files in place
+    have_hadith = "hadiths" in tables and "hadith_tr" in tables
 
     # the verse norms ship with the text: recomputing them costs a cold start
     # every isolate, and gzipped they are cheap. The hadith norms are built in
@@ -67,10 +71,13 @@ def main():
               for r in db.execute("SELECT id,sura,aya,text,norm,norm2 FROM verses ORDER BY id")]
     # only the first line of the reference is shown under a hadith; the whole
     # bibliography is fetched from the assets when someone copies it
-    hadiths = [[r["id"], r["text"], r["grade"], r["attribution"],
-                (r["number"] or "").split("\n")[0][:240]]
-               for r in db.execute("SELECT id,number,text,grade,attribution FROM hadiths ORDER BY id")]
-    refs = {str(r["id"]): r["number"] for r in db.execute("SELECT id,number FROM hadiths WHERE number IS NOT NULL AND number != ''")}
+    if have_hadith:
+        cols = {r[1] for r in db.execute("PRAGMA table_info(hadiths)")}
+        att = "attribution" if "attribution" in cols else "''"
+        hadiths = [[r["id"], r["text"], r["grade"], r["att"] or "",
+                    (r["number"] or "").split("\n")[0][:240]]
+                   for r in db.execute(f"SELECT id,number,text,grade,{att} AS att FROM hadiths ORDER BY id")]
+        refs = {str(r["id"]): r["number"] for r in db.execute("SELECT id,number FROM hadiths WHERE number IS NOT NULL AND number != ''")}
     postings = {r["token"]: r["ids"] for r in db.execute("SELECT token,ids FROM postings")}
     trans = [[r["key"], r["iso"], r["title"]] for r in db.execute("SELECT key,iso,title FROM trans ORDER BY iso,key")]
     names = {}
@@ -79,10 +86,11 @@ def main():
 
     sizes = {}
     sizes["quran"] = dump(os.path.join(DATA, "quran.js"), {"v": verses}, "quran")
-    sizes["hadiths"] = dump(os.path.join(DATA, "hadiths.js"), {"h": hadiths}, "hadiths")
+    if have_hadith:
+        sizes["hadiths"] = dump(os.path.join(DATA, "hadiths.js"), {"h": hadiths}, "hadiths")
     sizes["postings"] = dump(os.path.join(DATA, "postings.js"), {"p": postings}, "postings")
     sizes["trans"] = dump(os.path.join(DATA, "trans.js"), {"t": trans, "n": names}, "trans")
-    ref_raw, ref_gz = gz(os.path.join(ASSETS, "hadiths", "refs.json.gz"), refs)
+    ref_raw, ref_gz = gz(os.path.join(ASSETS, "hadiths", "refs.json.gz"), refs) if have_hadith else (0, 0)
 
     keys = [r["key"] for r in db.execute("SELECT DISTINCT key FROM tr_sura")]
     tr_raw = tr_gz = 0
@@ -94,7 +102,7 @@ def main():
         tr_raw += raw
         tr_gz += packed
 
-    langs = [r["lang"] for r in db.execute("SELECT DISTINCT lang FROM hadith_tr")]
+    langs = [r["lang"] for r in db.execute("SELECT DISTINCT lang FROM hadith_tr")] if have_hadith else []
     ht_raw = ht_gz = 0
     for lang in langs:
         per = {}
@@ -104,7 +112,8 @@ def main():
         ht_raw += raw
         ht_gz += packed
 
-    print(f"verses {len(verses)} | hadiths {len(hadiths)} | tokens {len(postings)} | editions {len(keys)}")
+    print(f"verses {len(verses)} | hadiths {len(hadiths) if have_hadith else 'kept'} | "
+          f"tokens {len(postings)} | editions {len(keys)}")
     print("bundled: " + ", ".join(f"{k} {v/1e6:.2f} MB" for k, v in sizes.items())
           + f"  (total {sum(sizes.values())/1e6:.2f} MB)")
     print(f"hadith refs: {ref_raw/1e6:.1f} MB -> {ref_gz/1e6:.1f} MB gz")

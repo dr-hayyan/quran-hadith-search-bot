@@ -7,6 +7,12 @@ __pycache__/
 *.pyc
 
 # built from the database by scripts/build_static.py
-static/
-src/static-data/
 data/
+src/static-data/quran.js
+src/static-data/postings.js
+src/static-data/trans.js
+static/tr/
+# kept in git: the hadith corpus is loaded once and never rebuilt
+!src/static-data/hadiths.js
+!static/htr/
+!static/hadiths/
