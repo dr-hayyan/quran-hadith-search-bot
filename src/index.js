@@ -591,7 +591,25 @@ async function copyPayload(env, user, kind, id, mode, forcedKey) {
       const entry = map && map[String(v.aya)];
       trText = entry && entry[0] ? entry[0] : null;
     }
-    if (mode === "f") return foreignBody(iso, trText, suraSrc, v.sura, v.aya, trTitle);
+    if (mode === "f") {
+      // the copy follows the edition the verse was rendered with, not the
+      // default chosen in /start: the button carries that edition's key
+      const key = forcedKey || user.tkey;
+      const info = key ? await db.editionInfo(env, key) : null;
+      const useIso = (info && info.iso) || iso;
+      const suraAr2 = (await db.suraName(env, "ar", v.sura)) || `سورة ${v.sura}`;
+      const suraSrc2 =
+        useIso === "ar" ? suraAr2 : (await db.suraName(env, useIso, v.sura)) || suraAr2;
+      let text2 = trText;
+      if (key) {
+        const map = await db.translationsFor(env, key, v.sura);
+        const e2 = map && map[String(v.aya)];
+        text2 = e2 && e2[0] ? e2[0] : text2;
+      }
+      const title2 =
+        useIso === "ar" ? (info && info.title) || trTitle : transName(key, (info && info.title) || trTitle);
+      return foreignBody(useIso, text2, suraSrc2, v.sura, v.aya, title2);
+    }
     return verseSourceText({ trText, suraSrc, sura: v.sura, aya: v.aya, trTitle, iso });
   }
   const row = await db.hadithById(env, id);
@@ -701,6 +719,32 @@ function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, t
     ],
   };
   return [{ text: arabicMsg }, { text: foreignMsg, keyboard }];
+}
+
+async function renderVerse(env, chatId, lang, v, tkey, iso) {
+  const suraAr = (await db.suraName(env, "ar", v.sura)) || `سورة ${v.sura}`;
+  const suraSrc = iso === "ar" ? suraAr : (await db.suraName(env, iso, v.sura)) || suraAr;
+  let trText = null;
+  if (tkey) {
+    const data = await db.translationsFor(env, tkey, v.sura);
+    const entry = data && data[String(v.aya)];
+    trText = entry && entry[0] ? entry[0] : null;
+  }
+  const title = tkey ? (await db.editionInfo(env, tkey))?.title : null;
+  const built = verseMessages(lang, {
+    id: v.id,
+    suraAr,
+    suraSrc,
+    sura: v.sura,
+    aya: v.aya,
+    arabic: v.text,
+    trText,
+    trTitle: iso === "ar" ? title : transName(tkey, title),
+    tkey,
+    iso,
+  });
+  await tg.send(env, chatId, built[0].text);
+  return tg.send(env, chatId, built[1].text, { reply_markup: built[1].keyboard });
 }
 
 async function sendVersePage(env, chatId, user, state, page) {
