@@ -540,13 +540,7 @@ async function copyPayload(env, user, kind, id, mode) {
       const entry = map && map[String(v.aya)];
       trText = entry && entry[0] ? entry[0] : null;
     }
-    if (mode === "f") {
-      // what the copy button carries: the translation and its reference line,
-      // nothing in Arabic
-      const src = sourceBlock(iso);
-      const ref = fill(src.sura, { sura: suraSrc, n: v.sura, aya: v.aya });
-      return trText ? `${trText}\n\n${ref}` : ref;
-    }
+    if (mode === "f") return foreignCopyText(iso, trText, suraSrc, v.sura, v.aya);
     return verseSourceText({ trText, suraSrc, sura: v.sura, aya: v.aya, trTitle, iso });
   }
   const row = await db.hadithById(env, id);
@@ -583,6 +577,18 @@ const COPY_LABEL = {
 };
 const copyLabel = (iso) => COPY_LABEL[String(iso || "").toLowerCase()] || COPY_LABEL.en;
 
+// The foreign text a copy button carries: the translation, its reference line
+// and the direct link — never any Arabic.
+function foreignCopyText(iso, trText, suraSrc, sura, aya) {
+  const src = sourceBlock(iso);
+  const ref = fill(src.sura, { sura: suraSrc, n: sura, aya });
+  const parts = [];
+  if (trText) parts.push(String(trText).trim());
+  parts.push(ref);
+  parts.push(`${src.link}\n${quranLink(iso, sura, aya)}`);
+  return parts.join("\n\n");
+}
+
 // Two messages per verse: the Arabic block stands alone, then the foreign block
 // carries the translation, its reference line and the link — all in the chosen
 // language — with a button that copies exactly that foreign text.
@@ -597,7 +603,9 @@ function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, i
     src.link
   )}\n${quranLink(iso, sura, aya)}`;
   const keyboard = {
-    inline_keyboard: [[copyButton(copyLabel(iso), body, `cp:v:${id}:f`)]],
+    inline_keyboard: [
+      [copyButton(copyLabel(iso), foreignCopyText(iso, trText, suraSrc, sura, aya), `cp:v:${id}:f`)],
+    ],
   };
   return [
     { text: arabicMsg },
