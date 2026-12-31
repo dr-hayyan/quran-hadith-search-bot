@@ -682,7 +682,6 @@ function foreignBody(iso, trText, suraSrc, sura, aya, trTitle) {
 }
 
 function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, trTitle, tkey, iso }) {
-  const B = verseButtons(iso);
   // the Arabic block never joins the copied text: it is its own message
   const head = `<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya: arDigits(aya) }))}</b>`;
   const arabicMsg = `${head}\n\n﴿${tg.escapeHtml(arabic)}﴾\n____`;
@@ -692,12 +691,12 @@ function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, t
   const keyboard = {
     inline_keyboard: [
       [
-        copyButton(copyLabel(iso), body, `cp:v:${id}:f:${tkey}`),
-        { text: B.change, callback_data: `vt:${id}:${tkey}` },
+        copyButton(t(lang, "copy_verse"), body, `cp:v:${id}:f:${tkey}`),
+        { text: t(lang, "change_translation"), callback_data: `vt:${id}:${tkey}` },
       ],
       [
-        { text: B.prev, callback_data: `vn:${id}:p:${tkey}` },
-        { text: B.next, callback_data: `vn:${id}:n:${tkey}` },
+        { text: t(lang, "prev"), callback_data: `vn:${id}:p:${tkey}` },
+        { text: t(lang, "next"), callback_data: `vn:${id}:n:${tkey}` },
       ],
     ],
   };
@@ -757,11 +756,9 @@ async function sendVersePage(env, chatId, user, state, page) {
     const isLast = id === ids[ids.length - 1];
     if (isLast && state.ids.length <= size) {
       // one page of results: the page controls ride on the last verse message
-      const U = uiLabels(iso);
-      const tok = state.t ? `:${state.t}` : "";
       built[1].keyboard.inline_keyboard.push([
-        { text: U.home, callback_data: "menu" },
-        { text: U.hadith, callback_data: state.t ? `h:0:${state.t}` : "noop" },
+        { text: t(lang, "menu_home"), callback_data: "menu" },
+        { text: t(lang, "search_hadiths"), callback_data: state.t ? `h:0:${state.t}` : "noop" },
       ]);
     }
     await tg.send(env, chatId, built[0].text);
@@ -805,17 +802,16 @@ async function showPage(env, chatId, uid, user, page) {
   if (page !== p) return sendVersePage(env, chatId, fresh, state, p);
 
   const tok = state.t ? `:${state.t}` : "";
-  const U = uiLabels(fresh.iso || "ar");
   const rows = [];
   const nav = [];
-  if (p > 0) nav.push({ text: U.prev, callback_data: `pg:${p - 1}${tok}` });
-  if (p < pages - 1) nav.push({ text: U.next, callback_data: `pg:${p + 1}${tok}` });
+  if (p > 0) nav.push({ text: t(lang, "prev"), callback_data: `pg:${p - 1}${tok}` });
+  if (p < pages - 1) nav.push({ text: t(lang, "next"), callback_data: `pg:${p + 1}${tok}` });
   if (nav.length) rows.push(nav);
   rows.push([
-    { text: U.home, callback_data: "menu" },
-    { text: U.change, callback_data: `pt:${p}${tok}` },
+    { text: t(lang, "menu_home"), callback_data: "menu" },
+    { text: t(lang, "change_translation"), callback_data: `pt:${p}${tok}` },
   ]);
-  if (state.t) rows.push([{ text: U.hadith, callback_data: `h:0:${state.t}` }]);
+  if (state.t) rows.push([{ text: t(lang, "search_hadiths"), callback_data: `h:0:${state.t}` }]);
   const a = p * size + 1;
   const b = Math.min(total, (p + 1) * size);
   if (pages === 1) return; // the verse messages already carry their own buttons
