@@ -683,7 +683,7 @@ function foreignBody(iso, trText, suraSrc, sura, aya, trTitle) {
 
 function verseMessages(lang, { id, suraAr, suraSrc, sura, aya, arabic, trText, trTitle, tkey, iso }) {
   // the Arabic block never joins the copied text: it is its own message
-  const head = `<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya: arDigits(aya) }))}</b>`;
+  const head = `<b>${tg.escapeHtml(t(lang, "verse_head", { sura: suraAr, aya }))}</b>`;
   const arabicMsg = `${head}\n\n﴿${tg.escapeHtml(arabic)}﴾\n____`;
 
   const body = foreignBody(iso, trText, suraSrc, sura, aya, trTitle);
