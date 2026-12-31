@@ -261,7 +261,7 @@ async function asset(env, path) {
   if (assets.has(path)) return assets.get(path);
   const job = (async () => {
     try {
-      const res = await env.ASSETS.fetch(new URL(`https://static.local/${path}`));
+      const res = await env.ASSETS.fetch(new Request(`https://static.local/${path}`));
       if (!res || !res.ok) return null;
       const buffer = await res.arrayBuffer();
       const text = path.endsWith(".gz") ? await gunzip(buffer) : new TextDecoder().decode(buffer);
